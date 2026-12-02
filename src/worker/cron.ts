@@ -1,0 +1,103 @@
+import { transitionJob } from "./state";
+import { deleteJobFile } from "./jobs";
+import {
+  MAX_CLAIM_ATTEMPTS,
+  type Env,
+  type JobRow,
+} from "./types";
+
+const CLEANUP_BATCH_SIZE = 50;
+
+export interface CleanupSummary {
+  expiredJobs: number;
+  expiredSenderSessions: number;
+  resetPrinterLeases: number;
+  recoveredClaims: number;
+  uncertainPrints: number;
+  deletedFiles: number;
+  fileDeleteFailures: number;
+}
+
+export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)): Promise<CleanupSummary> {
+  const summary: CleanupSummary = {
+    expiredJobs: 0,
+    expiredSenderSessions: 0,
+    resetPrinterLeases: 0,
+    recoveredClaims: 0,
+    uncertainPrints: 0,
+    deletedFiles: 0,
+    fileDeleteFailures: 0,
+  };
+
+  const expiredRows = await env.DB.prepare(
+    `SELECT * FROM print_jobs
+     WHERE expires_at <= ? AND status NOT IN ('COMPLETED', 'CANCELLED', 'EXPIRED')
+     ORDER BY expires_at LIMIT ?`,
+  ).bind(now, CLEANUP_BATCH_SIZE).all<JobRow>();
+  for (const job of expiredRows.results) {
+    const result = await transitionJob(env, { kind: "move", jobId: job.id, to: "EXPIRED", now });
+    if (result.kind === "ok") summary.expiredJobs += 1;
+  }
+
+  const staleClaims = await env.DB.prepare(
+    `SELECT id, status, expires_at, lease_expires_at, attempt_count
+     FROM print_jobs
+     WHERE status = 'CLAIMED' AND expires_at > ? AND lease_expires_at <= ?
+     ORDER BY lease_expires_at LIMIT ?`,
+  ).bind(now, now, CLEANUP_BATCH_SIZE).all<Pick<JobRow, "id" | "status" | "expires_at" | "lease_expires_at" | "attempt_count">>();
+  for (const job of staleClaims.results) {
+    const next = job.attempt_count >= MAX_CLAIM_ATTEMPTS ? "FAILED" : "QUEUED";
+    const result = await transitionJob(env, { kind: "move", jobId: job.id, to: next, now });
+    if (result.kind === "ok") summary.recoveredClaims += 1;
+  }
+
+  const stalePrinting = await env.DB.prepare(
+    `SELECT id, status, expires_at, lease_expires_at
+     FROM print_jobs
+     WHERE status = 'PRINTING' AND expires_at > ? AND lease_expires_at <= ?
+     ORDER BY lease_expires_at LIMIT ?`,
+  ).bind(now, now, CLEANUP_BATCH_SIZE).all<Pick<JobRow, "id" | "status" | "expires_at" | "lease_expires_at">>();
+  for (const job of stalePrinting.results) {
+    const result = await transitionJob(env, { kind: "move", jobId: job.id, to: "UNCERTAIN", now });
+    if (result.kind === "ok") summary.uncertainPrints += 1;
+  }
+
+  const freeLock = await env.DB.prepare(
+    `UPDATE printer_lock SET host_name = NULL, token_hash = NULL, lease_expires_at = NULL
+     WHERE singleton = 1 AND lease_expires_at <= ? AND token_hash IS NOT NULL RETURNING singleton`,
+  ).bind(now).first<{ singleton: number }>();
+  if (freeLock) summary.resetPrinterLeases = 1;
+
+  const expiredSessions = await env.DB.prepare(
+    "DELETE FROM sender_sessions WHERE expires_at <= ? RETURNING id",
+  ).bind(now).all<{ id: string }>();
+  summary.expiredSenderSessions = expiredSessions.results.length;
+  await env.DB.prepare("DELETE FROM printer_admin_attempts WHERE window_started_at <= ?")
+    .bind(now - 900)
+    .run();
+
+  const filesToDelete = await env.DB.prepare(
+    `SELECT * FROM print_jobs
+     WHERE file_deleted_at IS NULL
+       AND (expires_at <= ? OR status IN ('COMPLETED', 'CANCELLED', 'EXPIRED'))
+     ORDER BY expires_at LIMIT ?`,
+  ).bind(now, CLEANUP_BATCH_SIZE).all<JobRow>();
+  for (const job of filesToDelete.results) {
+    try {
+      await deleteJobFile(env, job, now);
+      summary.deletedFiles += 1;
+    } catch {
+      summary.fileDeleteFailures += 1;
+    }
+  }
+
+  return summary;
+}
+
+export default function scheduleCleanup(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
+  ctx.waitUntil(runCleanup(env, Math.floor(controller.scheduledTime / 1000)).then((summary) => {
+    if (Object.values(summary).some((value) => value > 0)) {
+      console.info(JSON.stringify({ level: "info", code: "CLEANUP_COMPLETE", ...summary }));
+    }
+  }));
+}

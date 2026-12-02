@@ -14,5 +14,6 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/worker", "src/shared"]
+  "include": ["src/worker", "src/shared"],
+  "exclude": ["src/**/*.test.ts", "src/worker/test-setup.ts"]
 }

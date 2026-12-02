@@ -10,6 +10,7 @@
     "db:migrate:local": "wrangler d1 migrations apply epson-temp-print --local",
     "db:migrate:remote": "wrangler d1 migrations apply epson-temp-print --remote",
     "deploy": "npm run build && wrangler deploy",
+    "pretest": "node scripts/prepare-test-migrations.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.worker.json"
   },
