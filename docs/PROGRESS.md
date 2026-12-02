@@ -49,3 +49,15 @@
 - Đã thêm hướng dẫn setup, deploy và vận hành. `BUILD_SPEC.md` và `design/*.html` không có trong checkout, vì vậy các phần chỉ được mô tả ở đó không thể đối chiếu; tiến trình dựa trên mục tiêu đã cung cấp và ghi quyết định tạm tại `DECISIONS.md`.
 - Không tạo tài nguyên Cloudflare, chạy migration từ xa, đặt production secret hoặc deploy.
 - Trạng thái lệnh, file R2 và lease được kiểm thử cục bộ; nghiệm thu máy Epson thật còn chờ checklist phần cứng.
+
+## Nâng cấp thiết bị — 2026-12-02
+
+- Đã đọc đầy đủ attachment `9ebf612a-1eeb-4107-b7bc-0e8d8f1ae773/pasted-text-1.txt`.
+- Tiếp tục phần backend đang sửa trong working tree; không reset hoặc ghi đè công việc ngoài phạm vi.
+- Không tìm thấy BUILD_SPEC.md / UI_UX_UPGRADE.md. Không thêm dependency; sẽ tạo tài liệu phản ánh source hiện tại, không giả định danh sách thư viện chưa được cung cấp.
+- Baseline: typecheck FAIL (5 lỗi); test FAIL (14/58). Các test cũ vẫn gọi API tên máy/mã quản trị đã được thay thế.
+
+### Bước 1 — nền tảng thiết bị và bảo mật
+- Migration mới 0004 thay vì sửa 0002 đã tồn tại; seq dùng SQLite AUTOINCREMENT và trigger cùng transaction chèn.
+- UA/Client Hints, cookie HttpOnly, SHA-256, HMAC, rejection sampling và ràng buộc cấu hình.
+- Gate tích hợp sau khi sửa các consumer backend: typecheck PASS; 56/56 test PASS; build PASS (75.53 kB gzip). UI cũ còn cần thay ở bước 3.

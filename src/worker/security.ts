@@ -42,7 +42,11 @@ export function cookieValue(request: Request, name: string): string | null {
 
 export function sessionCookie(name: string, token: string, request: Request, maxAgeSeconds: number): string {
   const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
-  return `${name}=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${maxAgeSeconds}${secure}`;
+  const isDeviceCookie = name === "__Host-etp_dev";
+  const path = isDeviceCookie ? "/" : "/api";
+  const sameSite = isDeviceCookie ? "Lax" : "Strict";
+  const cookieName = name === "etp_dev" || name === "__Host-etp_dev" ? name : name;
+  return `${cookieName}=${token}; HttpOnly; SameSite=${sameSite}; Path=${path}; Max-Age=${maxAgeSeconds}${secure}`;
 }
 
 export function normalizeHostName(value: unknown): string | null {
