@@ -1,6 +1,6 @@
 export type DeviceType = "desktop" | "mobile" | "tablet" | "unknown";
 
-export interface DeviceFingerprint {
+export interface DeviceInfo {
   os: string | null;
   browser: string | null;
   device_type: DeviceType;
@@ -21,6 +21,10 @@ function unquote(value: string | null | undefined): string {
 }
 
 function detectOs(platform: string, ua: string, touchPoints: number): string | null {
+  if (platform) {
+    const hinted = detectOs("", platform, touchPoints);
+    if (hinted) return hinted;
+  }
   const value = `${platform} ${ua}`.toLowerCase();
   if (/iphone|ipad|ipod/.test(value) || /\bios\b/.test(platform.toLowerCase()) || (/macintosh/.test(value) && touchPoints > 1)) return "iOS";
   if (/android/.test(value)) return "Android";
@@ -41,6 +45,8 @@ function detectBrowser(ua: string, brands: string): { name: string | null; chrom
   if (/fban|fbav|fb_iab/i.test(ua)) return { name: "Facebook", chromium: false };
   if (/instagram/i.test(ua)) return { name: "Instagram", chromium: false };
   if (/messenger/i.test(ua)) return { name: "Messenger", chromium: false };
+  if (brandNames.includes("microsoft edge")) return { name: "Edge", chromium: true };
+  if (brandNames.includes("google chrome")) return { name: "Chrome", chromium: true };
   if (/edg(?:e|ios|a)?\//i.test(ua) || brandNames.includes("microsoft edge")) return { name: "Edge", chromium: true };
   if (/opr\//i.test(ua) || /opera/i.test(brandNames)) return { name: "Opera", chromium: true };
   if (/samsungbrowser\//i.test(ua)) return { name: "Samsung Internet", chromium: true };
@@ -60,10 +66,10 @@ function isInApp(ua: string): boolean {
   return /zalo\/|fban|fbav|fb_iab|instagram|messenger|line\/|micromessenger/i.test(ua);
 }
 
-export function parseUserAgent(headers: UserAgentHeaders): DeviceFingerprint {
+export function parseUserAgent(headers: UserAgentHeaders = {}): DeviceInfo {
   const ua = typeof headers.userAgent === "string" ? headers.userAgent : "";
-  const platform = unquote(headers.platform);
-  const brands = headers.brands ?? "";
+  const platform = unquote(typeof headers.platform === "string" ? headers.platform : "");
+  const brands = typeof headers.brands === "string" ? headers.brands : "";
   const touchPoints = Number.isFinite(headers.touchPoints) ? Math.max(0, Number(headers.touchPoints)) : 0;
   const os = detectOs(platform, ua, touchPoints);
   const { name: browser, chromium } = detectBrowser(ua, brands);
@@ -86,11 +92,11 @@ export function parseUserAgent(headers: UserAgentHeaders): DeviceFingerprint {
     browser,
     device_type,
     in_app: isInApp(ua),
-    chromium,
+    chromium: os !== "iOS" && chromium,
   };
 }
 
-export function deviceLabel(seq: number, device: Pick<DeviceFingerprint, "os" | "browser">): string {
+export function deviceLabel(seq: number, device: Pick<DeviceInfo, "os" | "browser">): string {
   if (!device.os && !device.browser) return `Máy ${seq} · Thiết bị khác`;
   return `Máy ${seq} · ${device.os ?? "Thiết bị khác"} · ${device.browser ?? "Trình duyệt khác"}`;
 }

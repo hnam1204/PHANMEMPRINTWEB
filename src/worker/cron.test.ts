@@ -11,31 +11,27 @@ const worker = exports.default as {
 beforeAll(async () => applyD1Migrations(env.DB, [...testMigrations]));
 
 async function api(path: string, init: RequestInit = {}): Promise<Response> {
-  return worker.fetch(new Request(`https://print.test${path}`, init), env);
+  const headers = new Headers(init.headers);
+  if (init.method && init.method !== "GET" && !headers.has("Origin")) headers.set("Origin", "https://127.0.0.1");
+  if (init.method && init.method !== "GET" && !headers.has("Content-Type")) { headers.set("Content-Type", "application/json"); if (!init.body) init = { ...init, body: "{}" }; }
+  if (headers.get("Cookie")?.includes("printer_session=")) headers.set("X-Printer-Session", "a".repeat(32));
+  return worker.fetch(new Request(`https://127.0.0.1${path}`, { ...init, headers }), env);
 }
 
-async function createSender(hostName = "Client-01"): Promise<string> {
-  const response = await api("/api/sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role: "sender", hostName }),
-  });
-  const cookie = response.headers.get("Set-Cookie")?.split(";")[0];
+async function createSender(_hostName = "Client-01"): Promise<string> {
+  const response = await api("/api/device/init", { method: "POST", body: '{}', headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" } });
   expect(response.status).toBe(201);
-  if (!cookie) throw new Error("Expected HttpOnly sender cookie");
-  return cookie;
+  return response.headers.get("Set-Cookie")!.split(";")[0];
 }
-
-async function createPrinter(hostName = "Printer-01"): Promise<string> {
-  const response = await api("/api/printer/activate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ hostName, code: "test-only-code" }),
-  });
-  const cookie = response.headers.get("Set-Cookie")?.split(";")[0];
+async function createPrinter(_hostName = "Printer-01"): Promise<string> {
+  const cookie = await createSender();
+  const created = await api("/api/admin/pair-codes", { method: "POST", headers: { "X-Dev-Admin-Email": "admin@example.test" } });
+  const code = (await created.json()).data.code;
+  const paired = await api("/api/printer/pair", { method: "POST", headers: { Cookie: cookie }, body: JSON.stringify({ code }) });
+  expect(paired.status).toBe(200);
+  const response = await api("/api/printer/register", { method: "POST", headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" }, body: JSON.stringify({ session_id: "a".repeat(32) }) });
   expect(response.status).toBe(201);
-  if (!cookie) throw new Error("Expected HttpOnly printer cookie");
-  return cookie;
+  return cookie + "; " + response.headers.get("Set-Cookie")!.split(";")[0];
 }
 
 async function enqueue(token: string): Promise<string> {
@@ -48,7 +44,7 @@ async function enqueue(token: string): Promise<string> {
   const response = await api("/api/jobs", {
     method: "POST",
     headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
-    body: form,
+    body: JSON.stringify({ fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
   });
   const body = await response.json() as { data: { job: { id: string } } };
   expect(response.status).toBe(201);

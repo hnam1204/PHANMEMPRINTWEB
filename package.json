@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "dev": "wrangler dev --local --port 8787",
+    "dev": "wrangler dev --local --ip 127.0.0.1 --port 8787 --var ENVIRONMENT:development",
     "dev:web": "vite --host 127.0.0.1 --port 5173",
     "db:migrate:local": "wrangler d1 migrations apply epson-temp-print --local",
     "db:migrate:remote": "wrangler d1 migrations apply epson-temp-print --remote",

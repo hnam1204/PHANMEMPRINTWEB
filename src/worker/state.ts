@@ -21,8 +21,8 @@ export async function transitionJob(env: Env, request: ClaimRequest | MoveReques
          ORDER BY created_at, id LIMIT 1
        )
        AND EXISTS (
-         SELECT 1 FROM printer_lock
-         WHERE singleton = 1 AND token_hash = ? AND lease_expires_at > ?
+         SELECT 1 FROM printer_lock JOIN devices ON devices.id = printer_lock.holder_device_id
+         WHERE singleton = 1 AND printer_lock.token_hash = ? AND lease_expires_at > ? AND devices.printer_paired = 1
        )
        RETURNING *`,
     ).bind(now, now + JOB_LEASE_SECONDS, now, MAX_CLAIM_ATTEMPTS, request.printerTokenHash, now).first<JobRow>();
@@ -65,8 +65,8 @@ export async function transitionJob(env: Env, request: ClaimRequest | MoveReques
        AND (? <> 'QUEUED' OR (lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
        AND (? <> 'UNCERTAIN' OR ? IS NOT NULL OR (lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
        AND (? IS NULL OR EXISTS (
-         SELECT 1 FROM printer_lock
-         WHERE singleton = 1 AND token_hash = ? AND lease_expires_at > ?
+         SELECT 1 FROM printer_lock JOIN devices ON devices.id = printer_lock.holder_device_id
+         WHERE singleton = 1 AND printer_lock.token_hash = ? AND lease_expires_at > ? AND devices.printer_paired = 1
        ))
      RETURNING *`,
   ).bind(

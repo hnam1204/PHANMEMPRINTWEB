@@ -1,72 +1,101 @@
 import { errorResponse, jsonResponse, readJsonObject, securityHeaders } from "./http";
-import { cookieValue, hashToken, newOpaqueToken, normalizeHostName, sessionCookie, verifySecret } from "./security";
+import { cookieValue, hashToken, newOpaqueToken, sessionCookie } from "./security";
+import { parseUserAgent } from "./ua";
+import { authenticateDevice, isSupportedPrinter } from "./devices";
 import { findJob, deleteJobFile, publicJob } from "./jobs";
 import { transitionJob } from "./state";
 import { PRINTER_LEASE_SECONDS, type Env, type JobRow } from "./types";
 
-export async function activatePrinter(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
+const SESSION_ID_PATTERN = /^[a-f0-9]{32,64}$/i;
+
+export async function registerPrinter(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
   const body = await readJsonObject(request);
-  if (!body) return errorResponse("INVALID_REQUEST", "Thông tin máy in không hợp lệ.", 400);
-  const hostName = normalizeHostName(body.hostName);
-  if (!hostName) return errorResponse("INVALID_HOST", "Tên máy là bắt buộc.", 422);
-
-  const code = typeof body.code === "string" && body.code.length <= 128 ? body.code : "";
-  const address = request.headers.get("CF-Connecting-IP") ?? "local-development";
-  const addressHash = await hashToken(address);
-  const attempt = await env.DB.prepare(
-    "SELECT blocked_until FROM printer_admin_attempts WHERE address_hash = ? LIMIT 1",
-  ).bind(addressHash).first<{ blocked_until: number }>();
-  if (attempt && attempt.blocked_until > now) {
-    return errorResponse("RATE_LIMITED", "Đã vượt số lần thử mã quản trị. Hãy thử lại sau.", 429);
+  if (!body || typeof body.session_id !== "string" || !SESSION_ID_PATTERN.test(body.session_id)) {
+    return errorResponse("INVALID_REQUEST", "Phiên máy in không hợp lệ.", 400);
   }
-  if (!env.PRINTER_ADMIN_CODE || !(await verifySecret(code, env.PRINTER_ADMIN_CODE))) {
-    const rateLimit = await env.DB.prepare(
-      `INSERT INTO printer_admin_attempts (address_hash, failure_count, window_started_at, blocked_until)
-       VALUES (?, 1, ?, 0)
-       ON CONFLICT(address_hash) DO UPDATE SET
-         failure_count = CASE WHEN window_started_at <= ? THEN 1 ELSE failure_count + 1 END,
-         window_started_at = CASE WHEN window_started_at <= ? THEN ? ELSE window_started_at END,
-         blocked_until = CASE WHEN (CASE WHEN window_started_at <= ? THEN 1 ELSE failure_count + 1 END) >= 5 THEN ? ELSE 0 END
-       RETURNING blocked_until`,
-    ).bind(addressHash, now, now - 900, now - 900, now, now - 900, now + 900)
-      .first<{ blocked_until: number }>();
-    if (rateLimit?.blocked_until && rateLimit.blocked_until > now) {
-      return errorResponse("RATE_LIMITED", "Đã vượt số lần thử mã quản trị. Hãy thử lại sau.", 429);
-    }
-    return errorResponse("INVALID_ADMIN_CODE", "Mã xác nhận quản trị không hợp lệ.", 403);
+  const device = await authenticateDevice(request, env, now);
+  if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);
+  if (!device.printerPaired) return errorResponse("PRINTER_NOT_PAIRED", "Thiết bị này chưa được ghép nối với máy in.", 403);
+  if (!isSupportedPrinter(device)) {
+    return errorResponse("PRINTER_UNSUPPORTED_BROWSER", "Máy in cần Chrome hoặc Edge trên máy tính.", 403);
   }
-  await env.DB.prepare("DELETE FROM printer_admin_attempts WHERE address_hash = ?").bind(addressHash).run();
-
+  const info = parseUserAgent({ userAgent: request.headers.get("User-Agent"), platform: request.headers.get("Sec-CH-UA-Platform"), brands: request.headers.get("Sec-CH-UA"), mobile: request.headers.get("Sec-CH-UA-Mobile") });
+  if (info.device_type !== "desktop" || !info.chromium || !["Chrome", "Edge"].includes(info.browser ?? "")) return errorResponse("PRINTER_UNSUPPORTED_BROWSER", "Máy in cần Chrome hoặc Edge trên máy tính.", 403);
   const token = newOpaqueToken();
   const tokenHash = await hashToken(token);
   const leaseExpiresAt = now + PRINTER_LEASE_SECONDS;
   const lock = await env.DB.prepare(
-    "UPDATE printer_lock SET host_name = ?, token_hash = ?, lease_expires_at = ? WHERE singleton = 1 AND (lease_expires_at IS NULL OR lease_expires_at <= ?) RETURNING singleton",
-  ).bind(hostName, tokenHash, leaseExpiresAt, now).first<{ singleton: number }>();
-  if (!lock) return errorResponse("PRINTER_BUSY", "Đã có máy in khác đang hoạt động.", 409);
+    `UPDATE printer_lock
+     SET host_name = ?, token_hash = ?, lease_expires_at = ?,
+         holder_device_id = ?, holder_host = ?, session_id = ?
+     WHERE singleton = 1 AND (
+       lease_expires_at IS NULL OR lease_expires_at <= ? OR
+       (holder_device_id = ? AND session_id = ?)
+     )
+       AND EXISTS (
+         SELECT 1 FROM devices
+         WHERE id = ? AND printer_paired = 1 AND device_type = 'desktop' AND browser IN ('Chrome', 'Edge')
+       )
+     RETURNING singleton`,
+  ).bind(
+    device.label,
+    tokenHash,
+    leaseExpiresAt,
+    device.id,
+    device.label,
+    body.session_id,
+    now,
+    device.id,
+    body.session_id,
+    device.id,
+  ).first<{ singleton: number }>();
+  if (!lock) {
+    const current = await env.DB.prepare(
+      "SELECT holder_host FROM printer_lock WHERE singleton = 1 AND lease_expires_at > ? LIMIT 1",
+    ).bind(now).first<{ holder_host: string | null }>();
+    if (current) {
+      return new Response(JSON.stringify({ error: {
+        code: "PRINTER_BUSY",
+        message: "Đã có máy in khác đang hoạt động.",
+        holderHost: current.holder_host ?? "",
+      } }), { status: 409, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+    return errorResponse("PRINTER_NOT_PAIRED", "Thiết bị này không còn quyền nhận lệnh in.", 403);
+  }
 
-  const response = jsonResponse({ hostName, leaseExpiresAt }, 201);
+  const response = jsonResponse({ label: device.label, leaseExpiresAt }, 201);
   response.headers.append("Set-Cookie", sessionCookie("printer_session", token, request, PRINTER_LEASE_SECONDS));
   return response;
 }
 
 export async function authenticatePrinter(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<string | null> {
+  const device = await authenticateDevice(request, env, now);
+  const sessionId = request.headers.get("X-Printer-Session") ?? new URL(request.url).searchParams.get("session_id");
   const token = cookieValue(request, "printer_session");
-  if (!token) return null;
+  if (!token || !device || !device.printerPaired || !sessionId || !SESSION_ID_PATTERN.test(sessionId)) return null;
   const tokenHash = await hashToken(token);
   const lock = await env.DB.prepare(
-    "SELECT singleton FROM printer_lock WHERE singleton = 1 AND token_hash = ? AND lease_expires_at > ? LIMIT 1",
-  ).bind(tokenHash, now).first<{ singleton: number }>();
+    `SELECT printer_lock.singleton FROM printer_lock
+     JOIN devices ON devices.id = printer_lock.holder_device_id
+     WHERE printer_lock.singleton = 1 AND printer_lock.token_hash = ? AND printer_lock.lease_expires_at > ?
+       AND devices.printer_paired = 1 AND devices.device_type = 'desktop'
+       AND devices.browser IN ('Chrome', 'Edge') AND devices.id = ? AND printer_lock.session_id = ? LIMIT 1`,
+  ).bind(tokenHash, now, device.id, sessionId).first<{ singleton: number }>();
   return lock ? tokenHash : null;
 }
 
 export async function heartbeatPrinter(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
   const token = cookieValue(request, "printer_session");
-  if (!token) return errorResponse("UNAUTHORIZED", "Phiên máy in đã hết hạn.", 401);
-  const tokenHash = await hashToken(token);
+  const tokenHash = await authenticatePrinter(request, env, now);
+  if (!token || !tokenHash) return errorResponse("UNAUTHORIZED", "Phiên máy in đã hết hạn.", 401);
   const leaseExpiresAt = now + PRINTER_LEASE_SECONDS;
   const lock = await env.DB.prepare(
-    "UPDATE printer_lock SET lease_expires_at = ? WHERE singleton = 1 AND token_hash = ? AND lease_expires_at > ? RETURNING singleton",
+    `UPDATE printer_lock SET lease_expires_at = ? WHERE singleton = 1 AND token_hash = ? AND lease_expires_at > ?
+       AND EXISTS (
+         SELECT 1 FROM devices WHERE devices.id = printer_lock.holder_device_id
+           AND devices.printer_paired = 1 AND devices.device_type = 'desktop'
+           AND devices.browser IN ('Chrome', 'Edge')
+       ) RETURNING singleton`,
   ).bind(leaseExpiresAt, tokenHash, now).first<{ singleton: number }>();
   if (!lock) return errorResponse("UNAUTHORIZED", "Phiên máy in đã hết hạn.", 401);
   await env.DB.prepare(
@@ -75,23 +104,6 @@ export async function heartbeatPrinter(request: Request, env: Env, now = Math.fl
   const response = jsonResponse({ leaseExpiresAt });
   response.headers.append("Set-Cookie", sessionCookie("printer_session", token, request, PRINTER_LEASE_SECONDS));
   return response;
-}
-
-export async function updatePrinterHostName(
-  request: Request,
-  env: Env,
-  value: unknown,
-  now = Math.floor(Date.now() / 1000),
-): Promise<Response> {
-  const tokenHash = await authenticatePrinter(request, env, now);
-  if (!tokenHash) return errorResponse("UNAUTHORIZED", "Phiên máy in đã hết hạn.", 401);
-  const hostName = normalizeHostName(value);
-  if (!hostName) return errorResponse("INVALID_HOST", "Tên máy là bắt buộc.", 422);
-  const updated = await env.DB.prepare(
-    "UPDATE printer_lock SET host_name = ? WHERE singleton = 1 AND token_hash = ? AND lease_expires_at > ? RETURNING host_name",
-  ).bind(hostName, tokenHash, now).first<{ host_name: string }>();
-  if (!updated) return errorResponse("UNAUTHORIZED", "Phiên máy in đã hết hạn.", 401);
-  return jsonResponse({ hostName: updated.host_name });
 }
 
 export async function claimNextJob(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
@@ -105,8 +117,8 @@ export async function printerQueue(request: Request, env: Env, now = Math.floor(
   const tokenHash = await authenticatePrinter(request, env, now);
   if (!tokenHash) return errorResponse("UNAUTHORIZED", "Phiên máy in đã hết hạn.", 401);
   const lock = await env.DB.prepare(
-    "SELECT host_name, lease_expires_at FROM printer_lock WHERE singleton = 1 AND token_hash = ? LIMIT 1",
-  ).bind(tokenHash).first<{ host_name: string; lease_expires_at: number }>();
+    "SELECT holder_host, lease_expires_at FROM printer_lock WHERE singleton = 1 AND token_hash = ? LIMIT 1",
+  ).bind(tokenHash).first<{ holder_host: string; lease_expires_at: number }>();
   const vietnamOffsetSeconds = 7 * 60 * 60;
   const dayStart = Math.floor((now + vietnamOffsetSeconds) / 86_400) * 86_400 - vietnamOffsetSeconds;
   const counts = await env.DB.prepare(
@@ -120,7 +132,7 @@ export async function printerQueue(request: Request, env: Env, now = Math.floor(
     "SELECT * FROM print_jobs ORDER BY created_at DESC LIMIT 20",
   ).all<JobRow>();
   return jsonResponse({
-    hostName: lock?.host_name ?? "",
+    hostName: lock?.holder_host ?? "",
     leaseExpiresAt: lock?.lease_expires_at ?? 0,
     queued: counts?.queued ?? 0,
     attention: counts?.attention ?? 0,

@@ -61,3 +61,10 @@
 - Migration mới 0004 thay vì sửa 0002 đã tồn tại; seq dùng SQLite AUTOINCREMENT và trigger cùng transaction chèn.
 - UA/Client Hints, cookie HttpOnly, SHA-256, HMAC, rejection sampling và ràng buộc cấu hình.
 - Gate tích hợp sau khi sửa các consumer backend: typecheck PASS; 56/56 test PASS; build PASS (75.53 kB gzip). UI cũ còn cần thay ở bước 3.
+
+### Bước 2 — API và thu hồi quyền
+- API thiết bị/admin/ghép một lần; pairing consume và cấp quyền trong D1 batch transactional.
+- Chống CSRF Origin chính xác + application/json cho mọi write; tệp gửi JSON/base64 có chặn 20 MB (giữ magic bytes và idempotency).
+- Máy in kiểm tra thiết bị + cookie phiên + session ID từng request; thu hồi nhả khóa; nhãn lệnh cũ bất biến; cron dọn metadata.
+- Bỏ API và source tên máy/mã quản trị cũ; dev admin header chỉ chấp nhận loopback, cấu hình mặc định production.
+- typecheck PASS; 68/68 test PASS (bao gồm 9 integration lifecycle); build PASS 77.68 kB gzip. Chưa in thiết bị thật.

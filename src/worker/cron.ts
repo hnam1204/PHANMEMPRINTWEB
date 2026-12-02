@@ -63,7 +63,7 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
   }
 
   const freeLock = await env.DB.prepare(
-    `UPDATE printer_lock SET host_name = NULL, token_hash = NULL, lease_expires_at = NULL
+    `UPDATE printer_lock SET host_name = NULL, token_hash = NULL, lease_expires_at = NULL, holder_device_id = NULL, holder_host = NULL, session_id = NULL
      WHERE singleton = 1 AND lease_expires_at <= ? AND token_hash IS NOT NULL RETURNING singleton`,
   ).bind(now).first<{ singleton: number }>();
   if (freeLock) summary.resetPrinterLeases = 1;
@@ -91,6 +91,11 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
     }
   }
 
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM pair_codes WHERE (used_at IS NOT NULL AND used_at <= ?) OR expires_at <= ?").bind(now - 604800, now - 604800),
+    env.DB.prepare("DELETE FROM rate_limits WHERE COALESCE(locked_until, window_start + 3600) <= ?").bind(now),
+    env.DB.prepare("DELETE FROM devices WHERE printer_paired = 0 AND last_seen < ?").bind(now - 90 * 86400),
+  ]);
   return summary;
 }
 

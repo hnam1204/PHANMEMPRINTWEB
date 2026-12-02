@@ -4,21 +4,12 @@ export interface Env {
   DB: D1Database;
   FILES: R2Bucket;
   ASSETS: Fetcher;
-  PRINTER_ADMIN_CODE?: string;
   ENVIRONMENT?: string;
   PAIR_CODE_SECRET?: string;
   PAIR_CODE_TTL_MS?: string;
   ADMIN_EMAILS?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
-}
-
-export interface SenderSessionRow {
-  id: string;
-  token_hash: string;
-  host_name: string;
-  created_at: number;
-  expires_at: number;
 }
 
 export interface JobRow {
@@ -43,11 +34,6 @@ export interface JobRow {
   lease_expires_at: number | null;
   completed_at: number | null;
   file_deleted_at: number | null;
-}
-
-export interface SenderPrincipal {
-  id: string;
-  hostName: string;
 }
 
 export interface DeviceRow {
@@ -80,7 +66,6 @@ export interface DevicePrincipal {
 }
 
 export const JOB_TTL_SECONDS = 20 * 60;
-export const SENDER_SESSION_TTL_SECONDS = 12 * 60 * 60;
 export const PRINTER_LEASE_SECONDS = 90;
 export const JOB_LEASE_SECONDS = 60;
 export const MAX_CLAIM_ATTEMPTS = 3;

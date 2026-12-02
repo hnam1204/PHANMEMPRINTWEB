@@ -7,7 +7,6 @@ export default defineConfig({
       remoteBindings: false,
       miniflare: {
         bindings: {
-          PRINTER_ADMIN_CODE: "test-only-code",
           PAIR_CODE_SECRET: "test-only-pair-secret-with-at-least-32-characters",
           ENVIRONMENT: "development",
           CF_ACCESS_TEAM_DOMAIN: "test.cloudflareaccess.com",

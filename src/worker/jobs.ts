@@ -3,7 +3,7 @@ import type { JobStatus } from "../shared/domain";
 import { errorResponse, jsonResponse } from "./http";
 import { hashToken, newId } from "./security";
 import { transitionJob } from "./state";
-import { JOB_TTL_SECONDS, type Env, type JobRow, type SenderPrincipal } from "./types";
+import { JOB_TTL_SECONDS, type Env, type JobRow, type DevicePrincipal } from "./types";
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const JOB_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -64,11 +64,11 @@ function safeFileName(name: string, extension: string): string {
   return `${stem || "document"}.${extension}`;
 }
 
-function parseOptions(form: FormData): PrintOptions | null {
-  const copies = Number(form.get("copies"));
-  const paperSize = form.get("paperSize");
-  const orientation = form.get("orientation");
-  const colorMode = form.get("colorMode");
+function parseOptions(form: Record<string, unknown>): PrintOptions | null {
+  const copies = Number(form.copies);
+  const paperSize = form.paperSize;
+  const orientation = form.orientation;
+  const colorMode = form.colorMode;
   if (!Number.isInteger(copies) || copies < 1 || copies > 99) return null;
   if (paperSize !== "A4" && paperSize !== "Letter") return null;
   if (orientation !== "PORTRAIT" && orientation !== "LANDSCAPE") return null;
@@ -89,46 +89,34 @@ async function findIdempotentJob(env: Env, sessionId: string, key: string): Prom
   ).bind(sessionId, key).first<JobRow>();
 }
 
-async function readBoundedForm(request: Request, maximumBytes: number): Promise<FormData | "too-large" | null> {
+async function readUpload(request: Request): Promise<Record<string, unknown> | "too-large" | null> {
   if (!request.body) return null;
   const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const decoder = new TextDecoder();
+  let text = "";
   let size = 0;
   try {
-    while (true) {
+    for (;;) {
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > maximumBytes) {
+      if (size > Math.ceil(MAX_FILE_BYTES / 3) * 4 + 131072) {
         await reader.cancel();
         return "too-large";
       }
-      chunks.push(part.value);
+      text += decoder.decode(part.value, { stream: true });
     }
-  } finally {
-    reader.releaseLock();
-  }
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return await new Request(request.url, {
-      method: "POST",
-      headers: request.headers,
-      body,
-    }).formData();
-  } catch {
-    return null;
-  }
+    text += decoder.decode();
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch { return null; }
+  finally { reader.releaseLock(); }
 }
 
 export async function createJob(
   request: Request,
   env: Env,
-  sender: SenderPrincipal,
+  sender: DevicePrincipal,
   now = Math.floor(Date.now() / 1000),
 ): Promise<Response> {
   const idempotencyKey = request.headers.get("Idempotency-Key") ?? "";
@@ -136,29 +124,34 @@ export async function createJob(
     return errorResponse("INVALID_IDEMPOTENCY_KEY", "Mã gửi lặp không hợp lệ.", 400);
   }
   const declaredLength = Number(request.headers.get("Content-Length") ?? 0);
-  if (declaredLength > MAX_FILE_BYTES + 131_072) {
+  if (declaredLength > Math.ceil(MAX_FILE_BYTES / 3) * 4 + 131_072) {
     return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
   }
 
-  const form = await readBoundedForm(request, MAX_FILE_BYTES + 131_072);
+  const form = await readUpload(request);
   if (form === "too-large") {
     return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
   }
   if (!form) {
     return errorResponse("INVALID_REQUEST", "Không đọc được biểu mẫu gửi tệp.", 400);
   }
-  const files = form.getAll("file");
-  const file = files.length === 1 && files[0] instanceof File ? files[0] : null;
   const options = parseOptions(form);
-  if (!file || !options) return errorResponse("INVALID_REQUEST", "Tệp hoặc tùy chọn in không hợp lệ.", 422);
-  if (file.size === 0) return errorResponse("EMPTY_FILE", "Tệp không có nội dung.", 422);
-  if (file.size > MAX_FILE_BYTES) return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
+  if (!options || typeof form.fileName !== "string" || form.fileName.length > 512 || typeof form.fileBase64 !== "string") {
+    return errorResponse("INVALID_REQUEST", "Tệp hoặc tùy chọn in không hợp lệ.", 422);
+  }
+  if (form.fileBase64.length > Math.ceil(MAX_FILE_BYTES / 3) * 4) return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
+  let bytes: Uint8Array;
+  try {
+    const binary = atob(form.fileBase64);
+    bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+  } catch { return errorResponse("INVALID_REQUEST", "Nội dung tệp không hợp lệ.", 422); }
+  if (!bytes.length) return errorResponse("EMPTY_FILE", "Tệp không có nội dung.", 422);
+  if (bytes.length > MAX_FILE_BYTES) return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
 
-  const bytes = new Uint8Array(await file.arrayBuffer());
   const fileType = detectPrintFileType(bytes.subarray(0, 16));
   if (!fileType) return errorResponse("UNSUPPORTED_FILE", "Chỉ nhận tệp PDF, JPG hoặc PNG hợp lệ.", 415);
 
-  const fileName = safeFileName(file.name, fileType.extension);
+  const fileName = safeFileName(form.fileName, fileType.extension);
   const fileHash = await digestHex(bytes);
   const payloadHash = await hashToken(JSON.stringify({ fileHash, fileName, ...options }));
   const existing = await findIdempotentJob(env, sender.id, idempotencyKey);
@@ -184,12 +177,12 @@ export async function createJob(
       `INSERT INTO print_jobs (
         id, sender_session_id, idempotency_key, payload_hash, host_name, file_key, file_name,
         content_type, size_bytes, copies, paper_size, orientation, color_mode, status,
-        created_at, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)`,
+        created_at, expires_at, device_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?)`,
     ).bind(
-      id, sender.id, idempotencyKey, payloadHash, sender.hostName, fileKey, fileName,
-      fileType.contentType, file.size, options.copies, options.paperSize, options.orientation,
-      options.colorMode, now, expiresAt,
+      id, sender.id, idempotencyKey, payloadHash, sender.label, fileKey, fileName,
+      fileType.contentType, bytes.length, options.copies, options.paperSize, options.orientation,
+      options.colorMode, now, expiresAt, sender.id,
     ).run();
   } catch {
     const concurrent = await findIdempotentJob(env, sender.id, idempotencyKey);
@@ -211,7 +204,7 @@ export async function createJob(
   return jsonResponse({ job: publicJob(job) }, 201);
 }
 
-export async function listSenderJobs(env: Env, sender: SenderPrincipal): Promise<Response> {
+export async function listSenderJobs(env: Env, sender: DevicePrincipal): Promise<Response> {
   const rows = await env.DB.prepare(
     "SELECT * FROM print_jobs WHERE sender_session_id = ? ORDER BY created_at DESC LIMIT 100",
   ).bind(sender.id).all<JobRow>();
@@ -220,7 +213,7 @@ export async function listSenderJobs(env: Env, sender: SenderPrincipal): Promise
 
 export async function getSenderJob(
   env: Env,
-  sender: SenderPrincipal,
+  sender: DevicePrincipal,
   id: string,
   now = Math.floor(Date.now() / 1000),
 ): Promise<Response> {
@@ -241,7 +234,7 @@ export async function getSenderJob(
 
 export async function cancelSenderJob(
   env: Env,
-  sender: SenderPrincipal,
+  sender: DevicePrincipal,
   id: string,
   now = Math.floor(Date.now() / 1000),
 ): Promise<Response> {

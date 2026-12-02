@@ -2,9 +2,11 @@ import { errorResponse, securityHeaders } from "./http";
 import { handleApi } from "./api";
 import scheduleCleanup from "./cron";
 import type { Env } from "./types";
+import { validPairSecret } from "./pair-codes";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    if (!validPairSecret(env.PAIR_CODE_SECRET)) return errorResponse("CONFIGURATION_ERROR", "PAIR_CODE_SECRET phải có ít nhất 32 ký tự.", 503);
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) {
       try {
@@ -22,6 +24,7 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (!validPairSecret(env.PAIR_CODE_SECRET)) throw new Error("Invalid pairing configuration");
     scheduleCleanup(controller, env, ctx);
   },
 };

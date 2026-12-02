@@ -10,9 +10,11 @@ interface AccessClaims {
   exp?: number;
   nbf?: number;
   email?: string;
+  iss?: string;
 }
 
 interface CachedCertificates {
+  endpoint: string;
   expiresAt: number;
   keys: JsonWebKey[];
 }
@@ -41,7 +43,7 @@ function decodeBase64Url(input: string): Uint8Array | null {
 }
 
 async function getAccessKeys(endpoint: string, now: number): Promise<JsonWebKey[]> {
-  if (certificateCache && certificateCache.expiresAt > now) return certificateCache.keys;
+  if (certificateCache?.endpoint === endpoint && certificateCache.expiresAt > now) return certificateCache.keys;
   const response = await fetch(endpoint, { headers: { Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(3000) });
   if (!response.ok) throw new Error("Access signing keys are unavailable.");
   const body: unknown = await response.json();
@@ -52,7 +54,7 @@ async function getAccessKeys(endpoint: string, now: number): Promise<JsonWebKey[
   if (!keys.length || keys.some((key) => key.kty !== "RSA" || typeof key.n !== "string" || typeof key.e !== "string")) {
     throw new Error("Access signing key set is invalid.");
   }
-  certificateCache = { keys, expiresAt: now + 5 * 60 };
+  certificateCache = { endpoint, keys, expiresAt: now + 5 * 60 };
   return keys;
 }
 
@@ -71,7 +73,7 @@ export function isAdminEmail(env: Env, email: string | null): boolean {
 }
 
 export async function authenticatedAccessEmail(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<string | null> {
-  if (env.ENVIRONMENT === "development") {
+  if (env.ENVIRONMENT === "development" && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(request.url).hostname)) {
     const localEmail = normalizeEmail(request.headers.get("X-Dev-Admin-Email") ?? undefined);
     return isAdminEmail(env, localEmail) ? localEmail : null;
   }
@@ -99,6 +101,7 @@ export async function authenticatedAccessEmail(request: Request, env: Env, now =
   if (!email || !isAdminEmail(env, email)) return null;
   const endpoint = env.CF_ACCESS_TEAM_DOMAIN ? certificateEndpoint(env.CF_ACCESS_TEAM_DOMAIN) : null;
   if (!endpoint) return null;
+  if (claims.iss !== new URL(endpoint).origin) return null;
   try {
     const keys = await getAccessKeys(endpoint, now);
     const jwk = keys.find((key) => (key as JsonWebKey & { kid?: string }).kid === header.kid);

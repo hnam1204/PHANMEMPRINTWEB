@@ -1,7 +1,8 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { applyD1Migrations } from "cloudflare:test";
 import { testMigrations } from "../../.tmp/test-migrations";
+import { resetAccessCertificateCacheForTests } from "./access";
 
 const worker = exports.default as {
   fetch(request: Request, bindings: typeof env, context?: ExecutionContext): Promise<Response>;
@@ -10,31 +11,80 @@ const worker = exports.default as {
 beforeAll(async () => applyD1Migrations(env.DB, [...testMigrations]));
 
 async function callApi(path: string, init: RequestInit = {}): Promise<Response> {
-  return worker.fetch(new Request(`https://print.test${path}`, init), env);
+  const headers = new Headers(init.headers);
+  if (init.method && init.method !== "GET" && !headers.has("Origin")) headers.set("Origin", "https://127.0.0.1");
+  if (init.method && init.method !== "GET" && !headers.has("Content-Type")) { headers.set("Content-Type", "application/json"); if (!init.body) init = { ...init, body: "{}" }; }
+  if (headers.get("Cookie")?.includes("printer_session=")) headers.set("X-Printer-Session", "a".repeat(32));
+  return worker.fetch(new Request(`https://127.0.0.1${path}`, { ...init, headers }), env);
 }
 
-async function senderSession(hostName = "Client-01"): Promise<string> {
-  const response = await callApi("/api/sessions", {
+async function initDevice(options: { userAgent?: string; ip?: string; touchPoints?: number } = {}): Promise<Response> {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (options.userAgent) headers.set("User-Agent", options.userAgent);
+  if (options.ip) headers.set("CF-Connecting-IP", options.ip);
+  return callApi("/api/device/init", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role: "sender", hostName }),
+    headers,
+    body: JSON.stringify({ touch_points: options.touchPoints ?? 0 }),
   });
-  const cookie = response.headers.get("Set-Cookie")?.split(";")[0];
-  expect(response.status).toBe(201);
-  if (!cookie) throw new Error("Expected HttpOnly sender cookie");
-  return cookie;
 }
 
-async function printerSession(hostName = "Printer-01"): Promise<string> {
-  const response = await callApi("/api/printer/activate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ hostName, code: "test-only-code" }),
-  });
-  const cookie = response.headers.get("Set-Cookie")?.split(";")[0];
+function encodeBase64Url(value: Uint8Array): string {
+  let binary = "";
+  for (const byte of value) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+async function withAdminHeaders<T>(run: (headers: Headers) => Promise<T>): Promise<T> {
+  const keyPair = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const publicKey = await crypto.subtle.exportKey("jwk", keyPair.publicKey) as JsonWebKey & { kid: string };
+  publicKey.kid = "test-access-kid";
+  const now = Math.floor(Date.now() / 1000);
+  const header = encodeBase64Url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", kid: publicKey.kid, typ: "JWT" })));
+  const claims = encodeBase64Url(new TextEncoder().encode(JSON.stringify({
+    aud: "test-access-audience",
+    iss: "https://test.cloudflareaccess.com",
+    exp: now + 300,
+    nbf: now - 1,
+    email: "admin@example.test",
+  })));
+  const signingInput = `${header}.${claims}`;
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keyPair.privateKey, new TextEncoder().encode(signingInput));
+  const assertion = `${signingInput}.${encodeBase64Url(new Uint8Array(signature))}`;
+  try {
+    if (env.ENVIRONMENT === "development") {
+      return await run(new Headers({ "X-Dev-Admin-Email": "admin@example.test" }));
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ keys: [publicKey] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })));
+    resetAccessCertificateCacheForTests();
+    return await run(new Headers({ "Cf-Access-Jwt-Assertion": assertion }));
+  } finally {
+    vi.unstubAllGlobals();
+    resetAccessCertificateCacheForTests();
+  }
+}
+
+async function senderSession(_hostName = "Client-01"): Promise<string> {
+  const response = await callApi("/api/device/init", { method: "POST", body: '{}', headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" } });
   expect(response.status).toBe(201);
-  if (!cookie) throw new Error("Expected HttpOnly printer cookie");
-  return cookie;
+  return response.headers.get("Set-Cookie")!.split(";")[0];
+}
+async function printerSession(_hostName = "Printer-01"): Promise<string> {
+  const cookie = await senderSession();
+  const created = await callApi("/api/admin/pair-codes", { method: "POST", headers: { "X-Dev-Admin-Email": "admin@example.test" } });
+  const code = (await created.json()).data.code;
+  const paired = await callApi("/api/printer/pair", { method: "POST", headers: { Cookie: cookie }, body: JSON.stringify({ code }) });
+  expect(paired.status).toBe(200);
+  const response = await callApi("/api/printer/register", { method: "POST", headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" }, body: JSON.stringify({ session_id: "a".repeat(32) }) });
+  expect(response.status).toBe(201);
+  return cookie + "; " + response.headers.get("Set-Cookie")!.split(";")[0];
 }
 
 async function createJob(token: string, idempotencyKey = crypto.randomUUID()): Promise<string> {
@@ -47,7 +97,7 @@ async function createJob(token: string, idempotencyKey = crypto.randomUUID()): P
   const response = await callApi("/api/jobs", {
     method: "POST",
     headers: { Cookie: token, "Idempotency-Key": idempotencyKey },
-    body: form,
+    body: JSON.stringify({ fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
   });
   const body = await response.json() as { data: { job: { id: string } } };
   expect(response.status).toBe(201);
@@ -55,40 +105,205 @@ async function createJob(token: string, idempotencyKey = crypto.randomUUID()): P
 }
 
 describe("API trust boundaries", () => {
-  it("allows sender sessions to update settings and scopes the cookie to the API", async () => {
-    const session = await callApi("/api/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role: "sender", hostName: "Client-01" }),
+  it("creates an opaque device and returns its information only through /api/me", async () => {
+    const initialized = await initDevice({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     });
-    const setCookie = session.headers.get("Set-Cookie") ?? "";
-    const cookie = setCookie.split(";")[0];
-    expect(setCookie).toContain("Path=/api;");
+    expect(initialized.status).toBe(201);
+    const payload = await initialized.json();
+    expect(payload.data).toEqual({ initialized: true });
+    const setCookie = initialized.headers.get("Set-Cookie") ?? "";
+    expect(setCookie).toMatch(/^__Host-etp_dev=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=34560000; Secure$/);
 
-    const response = await callApi("/api/settings/host", {
-      method: "POST",
-      headers: { Cookie: cookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ hostName: "Client-02" }),
+    const cookie = setCookie.split(";", 1)[0];
+    const me = await callApi("/api/me", { headers: { Cookie: cookie } });
+    expect(me.status).toBe(200);
+    const meBody = await me.json();
+    expect(meBody.data).toMatchObject({
+      device: {
+        seq: 1,
+        label: "Máy 1 · Windows · Chrome",
+        autoLabel: "Máy 1 · Windows · Chrome",
+        os: "Windows",
+        browser: "Chrome",
+        deviceType: "desktop",
+        printerPaired: false,
+      },
+      isAdmin: false,
     });
-    expect(response.status).toBe(200);
-    expect((await response.json()).data.hostName).toBe("Client-02");
+    expect(JSON.stringify(meBody)).not.toContain(cookie.split("=")[1]);
   });
 
-  it("requires a host name for both roles", async () => {
-    const sender = await callApi("/api/sessions", {
+  it("uses the development cookie only on the local 127.0.0.1 origin", async () => {
+    const response = await worker.fetch(new Request("http://127.0.0.1:8787/api/device/init", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role: "sender", hostName: " " }),
-    });
-    const printer = await callApi("/api/printer/activate", {
+      headers: { Origin: "http://127.0.0.1:8787", "Content-Type": "application/json" },
+      body: JSON.stringify({ touch_points: 1 }),
+    }), env);
+    expect(response.status).toBe(201);
+    expect(response.headers.get("Set-Cookie")).toMatch(/^etp_dev=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=34560000$/);
+  });
+
+  it("does not create a second device for a valid cookie and replaces an invalid cookie", async () => {
+    const first = await initDevice();
+    const originalCookie = first.headers.get("Set-Cookie")?.split(";", 1)[0] ?? "";
+    const repeat = await callApi("/api/device/init", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hostName: "", code: "test-only-code" }),
+      headers: { Cookie: originalCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ touch_points: 0 }),
     });
-    expect(sender.status).toBe(422);
-    expect((await sender.json()).error.code).toBe("INVALID_HOST");
-    expect(printer.status).toBe(422);
-    expect((await printer.json()).error.code).toBe("INVALID_HOST");
+    expect(repeat.status).toBe(200);
+    expect(repeat.headers.get("Set-Cookie")).toBeNull();
+    const total = await env.DB.prepare("SELECT COUNT(*) AS count FROM devices").first<{ count: number }>();
+    expect(total?.count).toBe(1);
+
+    const replaced = await callApi("/api/device/init", {
+      method: "POST",
+      headers: { Cookie: "__Host-etp_dev=" + "0".repeat(64), "Content-Type": "application/json" },
+      body: JSON.stringify({ touch_points: 0 }),
+    });
+    expect(replaced.status).toBe(201);
+    expect(replaced.headers.get("Set-Cookie")).not.toBeNull();
+  });
+
+  it("allocates unique ordered sequence numbers for concurrent device initialization", async () => {
+    const responses = await Promise.all(Array.from({ length: 8 }, (_, index) => initDevice({ ip: `192.0.2.${index + 1}` })));
+    expect(responses.every((response) => response.status === 201)).toBe(true);
+    const rows = await env.DB.prepare("SELECT seq FROM devices ORDER BY seq").all<{ seq: number }>();
+    const sequence = rows.results.map((row) => row.seq);
+    expect(new Set(sequence).size).toBe(8);
+    expect(sequence.every((value, index) => index === 0 || value > sequence[index - 1])).toBe(true);
+    expect(sequence[sequence.length - 1] - sequence[0]).toBe(7);
+  });
+
+  it("limits new-device creation by a keyed IP hash without storing the address", async () => {
+    const responses: Response[] = [];
+    for (let attempt = 0; attempt < 21; attempt += 1) {
+      responses.push(await initDevice({ ip: "198.51.100.44" }));
+    }
+    expect(responses.slice(0, 20).every((response) => response.status === 201)).toBe(true);
+    expect(responses[20].status).toBe(429);
+    expect(responses[20].headers.get("Retry-After")).not.toBeNull();
+    const rows = await env.DB.prepare("SELECT key FROM rate_limits").all<{ key: string }>();
+    expect(JSON.stringify(rows.results)).not.toContain("198.51.100.44");
+    expect(JSON.stringify(rows.results)).not.toContain("CF-Connecting-IP");
+  });
+
+  it("reports blocked cookies when /api/me has no device cookie", async () => {
+    const response = await callApi("/api/me");
+    expect(response.status).toBe(401);
+    expect((await response.json()).error.code).toBe("NO_DEVICE");
+  });
+
+  it("pairs a device once with a hashed, expiring, admin-created code", async () => {
+    const device = await initDevice({ ip: "198.51.100.91" });
+    const deviceCookie = device.headers.get("Set-Cookie")?.split(";", 1)[0] ?? "";
+    const created = await withAdminHeaders((headers) => callApi("/api/admin/pair-codes", {
+      method: "POST",
+      headers: new Headers([...headers, ["Content-Type", "application/json"]] as HeadersInit),
+      body: "{}",
+    }));
+    expect(created.status).toBe(201);
+    const payload = await created.json();
+    const code = payload.data.code as string;
+    expect(code).toMatch(/^[A-HJ-KM-NP-Z2-9]{6}$/);
+    expect(JSON.stringify(payload)).not.toMatch(/code_hash|created_by/);
+
+    const pair = await callApi("/api/printer/pair", {
+      method: "POST",
+      headers: { Cookie: deviceCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ code: ` ${code.slice(0, 3).toLowerCase()}-${code.slice(3).toLowerCase()} ` }),
+    });
+    expect(pair.status).toBe(200);
+    expect((await pair.json()).data.printerPaired).toBe(true);
+
+    const replay = await callApi("/api/printer/pair", {
+      method: "POST",
+      headers: { Cookie: deviceCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    expect(replay.status).toBe(401);
+    expect((await replay.json()).error.code).toBe("PAIR_CODE_INVALID");
+    const stored = await env.DB.prepare("SELECT code_hash, used_at, used_by_device FROM pair_codes LIMIT 1")
+      .first<{ code_hash: string; used_at: number | null; used_by_device: string | null }>();
+    expect(stored?.code_hash).not.toBe(code);
+    expect(stored?.used_at).not.toBeNull();
+    expect(stored?.used_by_device).not.toBeNull();
+  });
+
+  it("returns one indistinguishable code error for wrong and expired codes, then locks attempts", async () => {
+    const device = await initDevice({ ip: "198.51.100.92" });
+    const deviceCookie = device.headers.get("Set-Cookie")?.split(";", 1)[0] ?? "";
+    const created = await withAdminHeaders((headers) => callApi("/api/admin/pair-codes", {
+      method: "POST",
+      headers: new Headers([...headers, ["Content-Type", "application/json"]] as HeadersInit),
+      body: "{}",
+    }));
+    const { code } = (await created.json()).data;
+    await env.DB.prepare("UPDATE pair_codes SET expires_at = 1").run();
+    const expired = await callApi("/api/printer/pair", {
+      method: "POST",
+      headers: { Cookie: deviceCookie, "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.71" },
+      body: JSON.stringify({ code }),
+    });
+    const wrong = await callApi("/api/printer/pair", {
+      method: "POST",
+      headers: { Cookie: deviceCookie, "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.71" },
+      body: JSON.stringify({ code: "ABCDEF" }),
+    });
+    expect(expired.status).toBe(wrong.status);
+    expect((await expired.json()).error.code).toBe("PAIR_CODE_INVALID");
+    expect((await wrong.json()).error.code).toBe("PAIR_CODE_INVALID");
+    for (let attempt = 2; attempt < 5; attempt += 1) {
+      await callApi("/api/printer/pair", {
+        method: "POST",
+        headers: { Cookie: deviceCookie, "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.71" },
+        body: JSON.stringify({ code: "ABCDEF" }),
+      });
+    }
+    const locked = await callApi("/api/printer/pair", {
+      method: "POST",
+      headers: { Cookie: deviceCookie, "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.71" },
+      body: JSON.stringify({ code: "ABCDEF" }),
+    });
+    expect(locked.status).toBe(429);
+    expect((await locked.json()).error.code).toBe("PAIR_LOCKED");
+    expect(locked.headers.get("Retry-After")).toBe("900");
+  });
+
+  it("allows only authenticated administrators to manage device labels and revoke pairing", async () => {
+    const device = await initDevice({ ip: "198.51.100.93" });
+    const deviceCookie = device.headers.get("Set-Cookie")?.split(";", 1)[0] ?? "";
+    const me = await callApi("/api/me", { headers: { Cookie: deviceCookie } });
+    const deviceId = (await me.json()).data.device.id as string;
+
+    const denied = await callApi("/api/admin/devices", { headers: { Cookie: deviceCookie } });
+    expect(denied.status).toBe(403);
+
+    const authorized = await withAdminHeaders(async (adminHeaders) => {
+      const list = await callApi("/api/admin/devices", { headers: adminHeaders });
+      expect(list.status).toBe(200);
+      const renamed = await callApi(`/api/admin/devices/${deviceId}`, {
+        method: "PATCH",
+        headers: new Headers([...adminHeaders, ["Content-Type", "application/json"]] as HeadersInit),
+        body: JSON.stringify({ label: "  Máy tiếp nhận  " }),
+      });
+      expect(renamed.status).toBe(200);
+      expect((await renamed.json()).data.device.label).toBe("Máy tiếp nhận");
+      const invalidLabel = await callApi(`/api/admin/devices/${deviceId}`, {
+        method: "PATCH",
+        headers: new Headers([...adminHeaders, ["Content-Type", "application/json"]] as HeadersInit),
+        body: JSON.stringify({ label: "x".repeat(41) }),
+      });
+      expect(invalidLabel.status).toBe(422);
+      return true;
+    });
+    expect(authorized).toBe(true);
+  });
+
+  it("requires a device for job submission and removes self-service name editing", async () => {
+    expect((await callApi("/api/jobs", { method: "POST" })).status).toBe(401);
+    expect((await callApi("/api/settings/host", { method: "POST" })).status).toBe(404);
   });
 
   it("rejects invalid file magic bytes", async () => {
@@ -102,7 +317,7 @@ describe("API trust boundaries", () => {
     const response = await callApi("/api/jobs", {
       method: "POST",
       headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
-      body: form,
+      body: JSON.stringify({ fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
     });
     expect(response.status).toBe(415);
     expect((await response.json()).error.code).toBe("UNSUPPORTED_FILE");
@@ -194,34 +409,11 @@ describe("API trust boundaries", () => {
     expect((await response.json()).error.code).toBe("JOB_EXPIRED");
   });
 
-  it("locks out a second active printer", async () => {
-    await printerSession("Printer-A");
-    const response = await callApi("/api/printer/activate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hostName: "Printer-B", code: "test-only-code" }),
-    });
+  it("locks out another tab even when its device cookie and printer cookie match", async () => {
+    const cookie = await printerSession();
+    const response = await callApi("/api/printer/register", { method: "POST", headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36" }, body: JSON.stringify({ session_id: "b".repeat(32) }) });
     expect(response.status).toBe(409);
     expect((await response.json()).error.code).toBe("PRINTER_BUSY");
-  });
-
-  it("limits repeated admin-code failures without logging the code", async () => {
-    const statuses: number[] = [];
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const response = await callApi("/api/printer/activate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.80" },
-        body: JSON.stringify({ hostName: "Printer-Rate-Test", code: "incorrect-code" }),
-      });
-      statuses.push(response.status);
-    }
-    expect(statuses).toEqual([403, 403, 403, 403, 429]);
-    const blocked = await callApi("/api/printer/activate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.80" },
-      body: JSON.stringify({ hostName: "Printer-Rate-Test", code: "test-only-code" }),
-    });
-    expect(blocked.status).toBe(429);
   });
 
   it("rejects cross-origin state-changing requests", async () => {
@@ -230,6 +422,16 @@ describe("API trust boundaries", () => {
       headers: { "Content-Type": "application/json", Origin: "https://untrusted.example" },
       body: JSON.stringify({ role: "sender", hostName: "Client-01" }),
     });
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("INVALID_ORIGIN");
+  });
+
+  it("requires an Origin header on every state-changing request", async () => {
+    const response = await worker.fetch(new Request("https://127.0.0.1/api/device/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ touch_points: 0 }),
+    }), env);
     expect(response.status).toBe(403);
     expect((await response.json()).error.code).toBe("INVALID_ORIGIN");
   });
