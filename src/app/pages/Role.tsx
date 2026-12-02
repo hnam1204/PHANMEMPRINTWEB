@@ -1,85 +1,28 @@
-import { useState } from "react";
-import { apiRequest, errorMessage, type UserRole } from "../types";
+﻿import { useEffect, useState } from "react";
+import { deviceIcon, printerAvailability, type Me } from "../device";
+import type { UserRole } from "../types";
 
-export function Role({ onSelect }: { onSelect: (value: { role: UserRole; hostName: string }) => void }) {
-  const [hostName, setHostName] = useState("");
-  const [adminCode, setAdminCode] = useState("");
-  const [pending, setPending] = useState<UserRole | null>(null);
-  const [error, setError] = useState("");
-
-  async function choose(role: UserRole) {
-    if (!hostName.trim()) {
-      setError("Vui lòng nhập tên máy trước khi tiếp tục.");
-      return;
-    }
-    if (role === "printer" && !adminCode.trim()) {
-      setError("Cần mã xác nhận quản trị để bật máy in.");
-      return;
-    }
-    setPending(role);
-    setError("");
-    try {
-      if (role === "sender") {
-        await apiRequest("/api/sessions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ role, hostName }),
-        });
-      } else {
-        await apiRequest("/api/printer/activate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ hostName, code: adminCode }),
-        });
-      }
-      onSelect({ role, hostName: hostName.trim() });
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setPending(null);
-    }
-  }
-
-  return (
-    <main className="role-page">
-      <header className="role-heading">
-        <p className="eyebrow">Epson Temp Print</p>
-        <h1>Máy tính này dùng để làm gì?</h1>
-        <p>Chọn một lần, lần sau tự vào đúng trang.</p>
-      </header>
-
-      <div className="host-field role-host-field">
-        <label htmlFor="host-name">Tên máy này <span>(bắt buộc)</span></label>
-        <input id="host-name" value={hostName} maxLength={64} autoComplete="organization-title" onChange={(event) => setHostName(event.currentTarget.value)} />
-        <p>Giúp nhận biết lệnh in gửi từ máy này.</p>
-      </div>
-
-      <div className="role-cards">
-        <section className="role-card">
-          <span className="role-icon role-icon-send" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 20h16" /></svg></span>
-          <h2>Máy con</h2>
-          <p>Gửi tài liệu cần in. Chọn tệp và tùy chọn rồi gửi đến máy in đang hoạt động.</p>
-          <button className="button button-primary" disabled={pending !== null} onClick={() => void choose("sender")}>
-            {pending === "sender" ? "Đang kết nối…" : "Vào trang gửi"}
-          </button>
-        </section>
-
-        <section className="role-card">
-          <span className="role-icon role-icon-printer" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z" /><path d="M18 12h.01" /></svg></span>
-          <h2>Máy in</h2>
-          <p>Máy đang kết nối máy in Epson. Duy trì lease hoạt động khi trang này còn mở.</p>
-          <div className="field-stack">
-            <label htmlFor="admin-code">Mã xác nhận quản trị</label>
-            <input id="admin-code" type="password" autoComplete="current-password" value={adminCode} onChange={(event) => setAdminCode(event.currentTarget.value)} />
-          </div>
-          <button className="button button-outline" disabled={pending !== null} onClick={() => void choose("printer")}>
-            {pending === "printer" ? "Đang kết nối…" : "Đặt làm máy in"}
-          </button>
-        </section>
-      </div>
-
-      {error && <p className="notice notice-error role-error" role="alert">{error}</p>}
-      <p className="role-footnote">Tên máy được gửi kèm lệnh để nhận biết thiết bị.</p>
-    </main>
-  );
+export function Role({ me, previous, onSelect, onDevices }: { me: Me; previous: UserRole | null; onSelect: (role: UserRole) => void; onDevices: () => void }) {
+  const availability = printerAvailability(me);
+  const validPrevious = previous === "sender" || previous === "printer" && availability === "available";
+  const [automatic, setAutomatic] = useState(Boolean(validPrevious));
+  const [role, setRole] = useState<UserRole | null>(validPrevious ? previous : null);
+  useEffect(() => {
+    if (!automatic || !role) return;
+    const timer = window.setTimeout(() => onSelect(role), 1000);
+    return () => window.clearTimeout(timer);
+  }, [automatic, role, onSelect]);
+  const reason = availability === "unsupported" ? "Máy in cần Chrome hoặc Edge trên máy tính." : "Chưa ghép nối. Nhờ quản trị viên tạo mã ghép nối trong mục Thiết bị.";
+  return <main className="role-page">
+    <header className="role-heading"><p className="eyebrow">Epson Temp Print</p><h1>Thiết bị này dùng để làm gì?</h1><p>Chọn vai trò để bắt đầu. Tên máy đã được cấp tự động.</p></header>
+    <section className="device-summary"><strong>{deviceIcon(me.device.deviceType)} Máy này: {me.device.label}</strong><p>Quản trị viên có thể đổi tên máy này</p></section>
+    {automatic && <p className="notice" role="status">Đang mở vai trò đã chọn… <button className="button button-subtle" onClick={() => { setAutomatic(false); setRole(null); }}>Đổi vai trò</button></p>}
+    <div className="role-cards" role="radiogroup" aria-label="Vai trò thiết bị">
+      <label className={`role-card radio-card${role === "sender" ? " is-selected" : ""}`}><input type="radio" name="role" checked={role === "sender"} onChange={() => { setAutomatic(false); setRole("sender"); }} /><span className="role-icon" aria-hidden="true">↑</span><h2>Máy con</h2><p>Chọn tài liệu và gửi đến máy in đang hoạt động.</p></label>
+      <label className={`role-card radio-card${availability !== "available" ? " is-disabled" : ""}${role === "printer" ? " is-selected" : ""}`}><input type="radio" name="role" checked={role === "printer"} disabled={availability !== "available"} onChange={() => { setAutomatic(false); setRole("printer"); }} /><span className="role-icon" aria-hidden="true">▤</span><h2>Máy in</h2><p>{availability === "available" ? "Đã ghép nối. Máy này có thể nhận lệnh in Epson." : reason}</p></label>
+    </div>
+    <div className="role-actions"><button className="button button-primary" disabled={!role} onClick={() => role && onSelect(role)}>{role === "printer" ? "Đặt làm máy in" : "Vào trang gửi"}</button>{!role && <p>Chọn một vai trò để tiếp tục.</p>}{me.isAdmin && <button className="button button-subtle" onClick={onDevices}>Quản lý thiết bị</button>}</div>
+    <p className="role-footnote" title="Mỗi lần mở cửa sổ ẩn danh hoặc xóa cookie là một thiết bị mới. Máy in mất cookie phải ghép nối lại.">ⓘ Cửa sổ ẩn danh hoặc xóa cookie sẽ tạo thiết bị mới. Máy in cần ghép nối lại.</p>
+  </main>;
 }
+

@@ -1,0 +1,48 @@
+export interface Device {
+  id: string; seq: number; label: string; autoLabel: string;
+  os: string | null; browser: string | null;
+  deviceType: "desktop" | "mobile" | "tablet" | "unknown";
+  printerPaired: boolean;
+}
+export interface Me { device: Device; isAdmin: boolean; inApp: boolean; printerSupported: boolean }
+
+export function takePairCode(location: Pick<Location, "pathname" | "search" | "hash">, history: Pick<History, "replaceState">): string | null {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const code = hash.get("pair");
+  if (hash.has("pair")) {
+    hash.delete("pair");
+    const rest = hash.toString();
+    history.replaceState(null, "", `${location.pathname}${location.search}${rest ? `#${rest}` : ""}`);
+  }
+  return code;
+}
+
+export function printerAvailability(me: { printerSupported: boolean; device: { printerPaired: boolean } }): "unsupported" | "unpaired" | "available" {
+  return !me.printerSupported ? "unsupported" : !me.device.printerPaired ? "unpaired" : "available";
+}
+
+export async function copyText(text: string, nav: { clipboard?: Pick<Clipboard, "writeText"> } = navigator, doc: Document = document): Promise<void> {
+  if (nav.clipboard) {
+    try { await nav.clipboard.writeText(text); return; } catch { /* Permission may be denied; try a selection. */ }
+  }
+  const previous = doc.activeElement as HTMLElement | null;
+  const area = doc.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  doc.body.appendChild(area);
+  try {
+    area.focus(); area.select();
+    if (!doc.execCommand("copy")) throw new Error("Không thể sao chép. Hãy sao chép liên kết trên thanh địa chỉ.");
+  } finally { area.remove(); previous?.focus(); }
+}
+
+export function randomId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+// Fresh for each page instance, including duplicated tabs.
+export const printerSessionId = randomId();
+export function deviceIcon(type: Device["deviceType"]): string {
+  return type === "mobile" ? "▯" : type === "tablet" ? "▣" : "▤";
+}

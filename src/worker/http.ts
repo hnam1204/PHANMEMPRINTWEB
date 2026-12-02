@@ -30,12 +30,24 @@ export function errorResponse(code: string, message: string, status: number): Re
 
 export async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
   const contentType = request.headers.get("Content-Type") ?? "";
-  if (!contentType.toLowerCase().includes("application/json")) return null;
+  if (contentType.split(";", 1)[0].trim().toLowerCase() !== "application/json") return null;
   const declaredLength = Number(request.headers.get("Content-Length") ?? 0);
   if (declaredLength > 16_384) return null;
 
   try {
-    const value: unknown = await request.json();
+    if (!request.body) return null;
+    const reader = request.body.getReader();
+    let size = 0; let text = ""; const decoder = new TextDecoder();
+    try {
+      for (;;) {
+        const part = await reader.read(); if (part.done) break;
+        size += part.value.byteLength;
+        if (size > 16_384) { await reader.cancel(); return null; }
+        text += decoder.decode(part.value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally { reader.releaseLock(); }
+    const value: unknown = JSON.parse(text);
     if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
     return value as Record<string, unknown>;
   } catch {

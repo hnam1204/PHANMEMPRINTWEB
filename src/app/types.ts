@@ -1,3 +1,4 @@
+import { printerSessionId } from "./device";
 export type UserRole = "sender" | "printer";
 
 export type JobStatus =
@@ -31,10 +32,17 @@ export interface Job {
 export interface ApiError extends Error {
   status?: number;
   code?: string;
+  retryAfter?: number;
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, { ...init, credentials: "same-origin", cache: "no-store" });
+export async function apiRequest<T>(path: string, init: RequestInit = {}, retryDevice = true): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.method && init.method !== "GET") {
+    headers.set("Content-Type", "application/json");
+    if (!init.body) init = { ...init, body: "{}" };
+  }
+  if (path.startsWith("/api/printer/")) headers.set("X-Printer-Session", printerSessionId);
+  const response = await fetch(path, { ...init, headers, credentials: "same-origin", cache: "no-store" });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const errorBody = typeof body === "object" && body !== null ? body as Record<string, unknown> : {};
@@ -42,11 +50,26 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
       ? errorBody.error as Record<string, unknown>
       : {};
     const error = new Error(typeof info.message === "string" ? info.message : "Không thể kết nối máy chủ.") as ApiError;
+    if (typeof info.holderHost === "string" && info.holderHost) error.message += ` Máy đang giữ khóa: ${info.holderHost}`;
     error.status = response.status;
     error.code = typeof info.code === "string" ? info.code : undefined;
+    error.retryAfter = Number(response.headers.get("Retry-After")) || undefined;
+    if (error.code === "NO_DEVICE" && retryDevice && path !== "/api/device/init" && path !== "/api/me") {
+      await initializeDevice();
+      return apiRequest<T>(path, init, false);
+    }
     throw error;
   }
   return body as T;
+}
+
+let initialization: Promise<void> | null = null;
+export function initializeDevice(): Promise<void> {
+  if (!initialization) {
+    initialization = apiRequest("/api/device/init", { method: "POST", body: JSON.stringify({ touch_points: navigator.maxTouchPoints || 0 }) }, false)
+      .then(() => undefined).finally(() => { initialization = null; });
+  }
+  return initialization;
 }
 
 export function errorMessage(error: unknown): string {

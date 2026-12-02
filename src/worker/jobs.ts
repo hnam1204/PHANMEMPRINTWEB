@@ -143,7 +143,8 @@ export async function createJob(
   let bytes: Uint8Array;
   try {
     const binary = atob(form.fileBase64);
-    bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
   } catch { return errorResponse("INVALID_REQUEST", "Nội dung tệp không hợp lệ.", 422); }
   if (!bytes.length) return errorResponse("EMPTY_FILE", "Tệp không có nội dung.", 422);
   if (bytes.length > MAX_FILE_BYTES) return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);

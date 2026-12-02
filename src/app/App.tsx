@@ -1,83 +1,54 @@
-import { useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import { Layout } from "./components/Layout";
+import { PrinterGate } from "./components/PrinterGate";
 import { Role } from "./pages/Role";
 import { Send } from "./pages/Send";
 import { Printer } from "./pages/Printer";
 import { JobsPage } from "./pages/Jobs";
 import { Settings } from "./pages/Settings";
-import type { UserRole } from "./types";
+import { Devices } from "./pages/Devices";
+import { copyText, takePairCode, type Me } from "./device";
+import { apiRequest, initializeDevice, errorMessage, type ApiError, type UserRole } from "./types";
 
-interface DevicePreferences {
-  role: UserRole;
-  hostName: string;
+// Remove the secret fragment before mounting, including before init/fetch.
+const pairingCode = takePairCode(window.location, window.history);
+function savedRole(): UserRole | null {
+  try { const value = localStorage.getItem("etp:role"); return value === "sender" || value === "printer" ? value : null; } catch { return null; }
 }
-
-function readPreferences(): DevicePreferences | null {
-  try {
-    const raw = localStorage.getItem("epson-temp-print:device");
-    if (!raw) return null;
-    const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null) return null;
-    const item = value as Record<string, unknown>;
-    if ((item.role !== "sender" && item.role !== "printer") || typeof item.hostName !== "string" || !item.hostName.trim()) return null;
-    return { role: item.role, hostName: item.hostName };
-  } catch {
-    return null;
-  }
-}
-
 export function App() {
-  const [preferences, setPreferences] = useState<DevicePreferences | null>(readPreferences);
+  const [me, setMe] = useState<Me | null>(null);
+  const [role, setRole] = useState<UserRole | null>(savedRole);
   const [path, setPath] = useState(window.location.pathname);
-
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState("");
+  const reload = useCallback(async () => { const result = await apiRequest<{ data: Me }>("/api/me"); setMe(result.data); }, []);
+  const boot = useCallback(async () => {
+    setLoading(true); setError("");
+    try {
+      await initializeDevice();
+      try { await reload(); } catch (cause) {
+        if ((cause as ApiError).code === "NO_DEVICE") throw new Error("COOKIES_BLOCKED: Hãy bật cookie cho website rồi thử lại.");
+        throw cause;
+      }
+    } catch (cause) { setError(errorMessage(cause)); } finally { setLoading(false); }
+  }, [reload]);
+  useEffect(() => { void boot(); const listener = () => setPath(window.location.pathname); window.addEventListener("popstate", listener); return () => window.removeEventListener("popstate", listener); }, [boot]);
   useEffect(() => {
-    const updatePath = () => setPath(window.location.pathname);
-    window.addEventListener("popstate", updatePath);
-    return () => window.removeEventListener("popstate", updatePath);
-  }, []);
-
-  function selectDevice(next: DevicePreferences) {
-    localStorage.setItem("epson-temp-print:device", JSON.stringify(next));
-    setPreferences(next);
-    navigate(next.role === "sender" ? "/gui" : "/in");
-  }
-
-  function updateHostName(hostName: string) {
-    if (!preferences) return;
-    const next = { ...preferences, hostName };
-    localStorage.setItem("epson-temp-print:device", JSON.stringify(next));
-    setPreferences(next);
-  }
-
-  function navigate(destination: string) {
-    if (destination !== window.location.pathname) window.history.pushState({}, "", destination);
-    setPath(destination);
-  }
-
-  function resetDevice() {
-    localStorage.removeItem("epson-temp-print:device");
-    setPreferences(null);
-    navigate("/");
-  }
-
-  if (!preferences) return <Role onSelect={selectDevice} />;
-  if (preferences.role === "printer" && path === "/in") {
-    return <Printer hostName={preferences.hostName} onChangeDevice={resetDevice} />;
-  }
-
-  const activePath = ["/gui", "/queue", "/history", "/settings"].includes(path)
-    ? path
-    : preferences.role === "sender" ? "/gui" : "/in";
-  if (activePath !== path) navigate(activePath);
-
-  return (
-    <Layout role={preferences.role} hostName={preferences.hostName} activePath={activePath} onNavigate={navigate}>
-      {activePath === "/gui" && <Send hostName={preferences.hostName} onPrinter={() => navigate("/in")} />}
-      {activePath === "/queue" && <JobsPage mode="queue" role={preferences.role} />}
-      {activePath === "/history" && <JobsPage mode="history" role={preferences.role} />}
-      {activePath === "/settings" && (
-        <Settings role={preferences.role} hostName={preferences.hostName} onHostNameChange={updateHostName} onChangeDevice={resetDevice} />
-      )}
-    </Layout>
-  );
+    const refresh = () => { if (document.visibilityState === "visible") void reload().catch(() => undefined); };
+    window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh);
+    return () => { window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
+  }, [reload]);
+  const navigate = useCallback((destination: string) => { window.history.pushState(null, "", destination); setPath(destination); }, []);
+  const selectRole = useCallback((next: UserRole) => { try { localStorage.setItem("etp:role", next); localStorage.removeItem("epson-temp-print:device"); } catch { /* Optional preference storage. */ } setRole(next); navigate(next === "sender" ? "/gui" : "/in"); }, [navigate]);
+  function changeRole() { try { localStorage.removeItem("etp:role"); } catch { /* Optional preference storage. */ } setRole(null); navigate("/"); }
+  if (loading) return <main className="role-page" aria-busy="true" aria-label="Đang nhận diện thiết bị"><div className="skeleton skeleton-heading" /><div className="skeleton" /><div className="skeleton skeleton-card" /><p role="status">Đang nhận diện thiết bị…</p></main>;
+  if (error || !me) return <main className="role-page"><h1>Không thể khởi tạo thiết bị</h1><p role="alert" className="notice notice-error">{error}</p><button className="button button-primary" onClick={() => void boot()}>Thử lại</button></main>;
+  const banner = me.inApp && <aside className="notice notice-warning in-app" role="alert">Bạn đang mở trong ứng dụng. Việc chọn file có thể lỗi. Hãy mở bằng Chrome hoặc Safari. <button className="button button-subtle" onClick={() => void copyText(window.location.origin + window.location.pathname).then(() => setCopied("Đã sao chép liên kết")).catch(cause => setCopied(errorMessage(cause)))}>Sao chép liên kết</button><span role="status">{copied}</span></aside>;
+  if (path === "/") return <>{banner}<Role me={me} previous={role} onSelect={selectRole} onDevices={() => navigate("/devices")} /></>;
+  if (path === "/in") return <>{banner}<PrinterGate me={me} code={pairingCode} reload={reload}><Printer hostName={me.device.label} onChangeDevice={changeRole} /></PrinterGate></>;
+  return <>{banner}<Layout role={role ?? "sender"} isAdmin={me.isAdmin} hostName={me.device.label} activePath={path} onNavigate={navigate}>
+    {path === "/devices" ? <Devices me={me} reloadMe={reload} /> : path === "/gui" ? <Send hostName={me.device.label} onPrinter={() => navigate("/in")} /> : path === "/queue" || path === "/history" ? <JobsPage mode={path === "/queue" ? "queue" : "history"} role={role ?? "sender"} /> : path === "/settings" ? <Settings me={me} role={role ?? "sender"} onChangeDevice={changeRole} /> : <section><h1>Không tìm thấy trang</h1><a href="/">Chọn vai trò</a></section>}
+  </Layout></>;
 }
+

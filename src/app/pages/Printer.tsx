@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiRequest, errorMessage, formatTime, type Job } from "../types";
+import { printerSessionId } from "../device";
 import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 
@@ -22,7 +23,6 @@ export function Printer({
   onChangeDevice: () => void;
 }) {
   const [ready, setReady] = useState(false);
-  const [adminCode, setAdminCode] = useState("");
   const [overview, setOverview] = useState<PrinterOverview | null>(null);
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [documentLoaded, setDocumentLoaded] = useState(false);
@@ -31,6 +31,8 @@ export function Printer({
   const [message, setMessage] = useState("");
   const frameRef = useRef<HTMLIFrameElement>(null);
   const pollLock = useRef(false);
+  const registration = useRef<Promise<unknown> | null>(null);
+  const currentJobRef = useRef(currentJob); currentJobRef.current = currentJob;
 
   const refreshQueue = useCallback(async () => {
     if (pollLock.current) return;
@@ -43,26 +45,25 @@ export function Printer({
       const active = response.data.jobs.find((job) => job.status === "PRINTING" || job.status === "CLAIMED");
       if (active) {
         setCurrentJob(active);
-      } else if (!currentJob) {
+      } else if (!currentJobRef.current) {
         const claimed = await apiRequest<{ data: { job: Job | null } }>("/api/printer/claim", { method: "POST" });
         if (claimed.data.job) {
           setCurrentJob(claimed.data.job);
           setDocumentLoaded(false);
         }
-      }
+      } else setCurrentJob(null);
     } catch (cause) {
       setReady(false);
       setError(errorMessage(cause));
     } finally {
       pollLock.current = false;
     }
-  }, [currentJob]);
+  }, []);
 
   useEffect(() => {
     let active = true;
-    void apiRequest<{ data: { active: boolean } }>("/api/printer/session")
-      .then((response) => { if (active) setReady(response.data.active); })
-      .catch(() => { if (active) setReady(false); });
+    if (!registration.current) registration.current = apiRequest("/api/printer/register", { method: "POST", body: JSON.stringify({ session_id: printerSessionId }) });
+    void registration.current.then(() => { if (active) setReady(true); }).catch(cause => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; };
   }, []);
 
@@ -79,24 +80,11 @@ export function Printer({
     return () => { window.clearInterval(poller); window.clearInterval(heartbeat); };
   }, [ready, refreshQueue]);
 
-  async function activate(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setPending(true);
-    setError("");
-    try {
-      await apiRequest("/api/printer/activate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ hostName, code: adminCode }),
-      });
-      setAdminCode("");
-      setReady(true);
-      setMessage("Máy in đang giữ lease nhận lệnh.");
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setPending(false);
-    }
+  async function activate() {
+    setPending(true); setError("");
+    try { await apiRequest("/api/printer/register", { method: "POST", body: JSON.stringify({ session_id: printerSessionId }) }); setReady(true); }
+    catch (cause) { setError(errorMessage(cause)); }
+    finally { setPending(false); }
   }
 
   async function updateStatus(status: "COMPLETED" | "FAILED" | "UNCERTAIN") {
@@ -139,20 +127,15 @@ export function Printer({
   }
 
   async function printCurrentDocument() {
-    if (!currentJob || !documentLoaded || !frameRef.current?.contentWindow) return;
-    const statusRequest = apiRequest(`/api/printer/jobs/${currentJob.id}/status`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "PRINTING" }),
-    });
-    frameRef.current.contentWindow.focus();
-    frameRef.current.contentWindow.print();
+    if (pending || !currentJob || currentJob.status !== "CLAIMED" || !documentLoaded || !frameRef.current?.contentWindow) return;
+    setPending(true); setError("");
     try {
-      await statusRequest;
+      await apiRequest(`/api/printer/jobs/${currentJob.id}/status`, { method: "POST", body: JSON.stringify({ status: "PRINTING" }) });
       setCurrentJob({ ...currentJob, status: "PRINTING" });
-    } catch (cause) {
-      setError(errorMessage(cause));
-    }
+      frameRef.current.contentWindow.focus();
+      frameRef.current.contentWindow.print();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setPending(false); }
   }
 
   const activeJobs = overview?.jobs.filter((job) => !terminal.has(job.status)) ?? [];
@@ -168,14 +151,11 @@ export function Printer({
       {message && <p className="notice notice-success" role="status">{message}</p>}
 
       {!ready && (
-        <form className="panel printer-activate" onSubmit={(event) => void activate(event)}>
-          <h2>Bật máy in nhận lệnh</h2>
-          <p>Nhập mã xác nhận quản trị để chiếm lease máy in.</p>
-          <label htmlFor="printer-admin-code">Mã xác nhận quản trị</label>
-          <input id="printer-admin-code" type="password" autoComplete="current-password" required value={adminCode} onChange={(event) => setAdminCode(event.currentTarget.value)} />
-          <button className="button button-primary" disabled={pending}>{pending ? "Đang xác nhận…" : "Bật máy in"}</button>
-          <button className="button button-subtle" type="button" onClick={onChangeDevice}>Đổi thiết bị</button>
-        </form>
+        <section className="panel printer-activate">
+          <h2>Kết nối máy in</h2><p>Thiết bị đã ghép nối. Giữ cửa sổ này mở để nhận lệnh. Chỉ một cửa sổ được giữ khóa.</p>
+          <button className="button button-primary" disabled={pending} onClick={() => void activate()}>{pending ? "Đang kết nối…" : "Thử lại kết nối"}</button>
+          <button className="button button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
+        </section>
       )}
 
       {ready && (
@@ -190,17 +170,17 @@ export function Printer({
                     ref={frameRef}
                     key={currentJob.id}
                     className="document-frame"
-                    src={`/api/printer/jobs/${currentJob.id}/file`}
+                    src={`/api/printer/jobs/${currentJob.id}/file?session_id=${printerSessionId}`}
                     title={`Xem trước ${currentJob.fileName}`}
                     onLoad={() => setDocumentLoaded(true)}
                   />
                   {!documentLoaded && <p className="frame-loading" role="status">Đang tải tài liệu…</p>}
                 </div>
                 <div className="print-actions">
-                  <button className="button button-primary" disabled={!documentLoaded || pending} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
-                  <button className="button button-subtle" disabled={pending} onClick={() => void updateStatus("UNCERTAIN")}>Không chắc kết quả</button>
+                  <button className="button button-primary" disabled={!documentLoaded || pending || currentJob.status !== "CLAIMED"} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
+                  <button className="button button-subtle" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("UNCERTAIN")}>Không chắc kết quả</button>
                   <button className="button button-danger" disabled={pending} onClick={() => void updateStatus("FAILED")}>Đánh dấu không in được</button>
-                  <button className="button button-outline" disabled={pending} onClick={() => void updateStatus("COMPLETED")}>Xác nhận đã in xong</button>
+                  <button className="button button-outline" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("COMPLETED")}>Xác nhận đã in xong</button>
                 </div>
                 <p className="form-footnote">Chỉ xác nhận hoàn thành sau khi đã kiểm tra giấy in thực tế.</p>
               </>

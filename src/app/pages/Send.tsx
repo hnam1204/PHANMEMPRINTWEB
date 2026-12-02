@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileDrop } from "../components/FileDrop";
 import { JobRow } from "../components/JobRow";
 import { apiRequest, errorMessage, type Job } from "../types";
+import { randomId } from "../device";
 
 export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -14,6 +15,7 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const attempt = useRef<{ file: File; options: string; key: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -21,7 +23,7 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
       try {
         const [jobResponse, printerResponse] = await Promise.all([
           apiRequest<{ data: { jobs: Job[] } }>("/api/jobs"),
-          apiRequest<{ data: { active: boolean } }>("/api/printer/session").catch(() => null),
+          apiRequest<{ data: { active: boolean; printer_host: string | null } }>("/api/status"),
         ]);
         if (active) {
           setJobs(jobResponse.data.jobs);
@@ -39,6 +41,7 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
     if (!file) {
       setError("Hãy chọn một tệp để gửi.");
       return;
@@ -46,19 +49,23 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
     setPending(true);
     setError("");
     setMessage("");
-    const form = new FormData();
-    form.set("file", file);
-    form.set("copies", copies);
-    form.set("paperSize", paperSize);
-    form.set("orientation", orientation);
-    form.set("colorMode", colorMode);
     try {
+      if (file.size > 20 * 1024 * 1024) throw new Error("Tệp vượt quá giới hạn 20 MB.");
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+        reader.onerror = () => reject(new Error("Không đọc được tệp. Hãy chọn lại."));
+        reader.readAsDataURL(file);
+      });
+      const options = JSON.stringify({ copies, paperSize, orientation, colorMode });
+      if (attempt.current?.file !== file || attempt.current.options !== options) attempt.current = { file, options, key: randomId() };
       await apiRequest("/api/jobs", {
         method: "POST",
-        headers: { "Idempotency-Key": crypto.randomUUID() },
-        body: form,
+        headers: { "Idempotency-Key": attempt.current.key },
+        body: JSON.stringify({ fileName: file.name, fileBase64: base64, copies, paperSize, orientation, colorMode }),
       });
       setFile(null);
+      attempt.current = null;
       setMessage("Đã gửi lệnh in. Tệp sẽ tự xóa sau 20 phút.");
       const refreshed = await apiRequest<{ data: { jobs: Job[] } }>("/api/jobs");
       setJobs(refreshed.data.jobs);

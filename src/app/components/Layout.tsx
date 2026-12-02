@@ -10,12 +10,14 @@ const navItems = [
 
 export function Layout({
   role,
+  isAdmin,
   hostName,
   activePath,
   onNavigate,
   children,
 }: {
   role: UserRole;
+  isAdmin: boolean;
   hostName: string;
   activePath: string;
   onNavigate: (path: string) => void;
@@ -44,6 +46,7 @@ export function Layout({
             </a>
           ))}
           {role === "printer" && <a className="nav-link" href="/in">Màn hình máy in</a>}
+          {isAdmin && <a className={`nav-link${activePath === "/devices" ? " is-active" : ""}`} href="/devices" onClick={(event) => follow(event, "/devices")}>Thiết bị</a>}
         </nav>
         <p className="sidebar-host">{hostName}</p>
       </aside>

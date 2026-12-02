@@ -68,3 +68,11 @@
 - Máy in kiểm tra thiết bị + cookie phiên + session ID từng request; thu hồi nhả khóa; nhãn lệnh cũ bất biến; cron dọn metadata.
 - Bỏ API và source tên máy/mã quản trị cũ; dev admin header chỉ chấp nhận loopback, cấu hình mặc định production.
 - typecheck PASS; 68/68 test PASS (bao gồm 9 integration lifecycle); build PASS 77.68 kB gzip. Chưa in thiết bị thật.
+
+### Bước 3 — bootstrap và vai trò; tích hợp trang quản trị
+- Khởi tạo cookie trước route, Skeleton, retry và COOKIES_BLOCKED; /api/me là nguồn thông tin thiết bị.
+- Role RadioCards: supported/paired, chuyển vai trò cũ sau một giây; cài đặt chỉ đọc tên.
+- Xóa fragment trước init và pair; trạng thái ghép/đếm khóa; đăng ký tự động không nhập mã.
+- Đưa consumer /devices vào cùng commit để App có route chạy được; phần quản trị/accessibility được hoàn thiện trong bước 4.
+- Gate: typecheck PASS; 68/68 test PASS; build PASS khoảng 79.6 kB gzip.
+- Browser Chrome local: init 201, me 200, pair 200, register 201; tab thứ hai 409 PRINTER_BUSY; không có console lỗi trên luồng bình thường.

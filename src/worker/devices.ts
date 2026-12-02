@@ -134,10 +134,9 @@ async function refreshDeviceMetadata(env: Env, row: DeviceRow, request: Request,
   return (await env.DB.prepare(
     `UPDATE devices SET
        auto_label = ?,
-       label = CASE WHEN label = auto_label THEN ? ELSE label END,
        os = ?, browser = ?, device_type = ?, last_seen = ?
      WHERE id = ? RETURNING *`,
-  ).bind(autoLabel, autoLabel, browserInfo.os, browserInfo.browser, browserInfo.device_type, now, row.id).first<DeviceRow>()) ?? row;
+  ).bind(autoLabel, browserInfo.os, browserInfo.browser, browserInfo.device_type, now, row.id).first<DeviceRow>()) ?? row;
 }
 
 export async function initializeDevice(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
