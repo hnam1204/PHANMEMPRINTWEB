@@ -1,0 +1,53 @@
+import type { ReactNode, MouseEvent } from "react";
+import type { UserRole } from "../types";
+
+const navItems = [
+  { href: "/gui", label: "Gửi tài liệu", roles: ["sender"] },
+  { href: "/queue", label: "Hàng đợi", roles: ["sender", "printer"] },
+  { href: "/history", label: "Lịch sử", roles: ["sender", "printer"] },
+  { href: "/settings", label: "Cài đặt máy in", roles: ["sender", "printer"] },
+];
+
+export function Layout({
+  role,
+  hostName,
+  activePath,
+  onNavigate,
+  children,
+}: {
+  role: UserRole;
+  hostName: string;
+  activePath: string;
+  onNavigate: (path: string) => void;
+  children: ReactNode;
+}) {
+  function follow(event: MouseEvent<HTMLAnchorElement>, href: string) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onNavigate(href);
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a className="brand" href="/gui" onClick={(event) => follow(event, "/gui")}>Epson Temp Print</a>
+        <nav aria-label="Điều hướng chính">
+          {navItems.filter((item) => item.roles.includes(role)).map((item) => (
+            <a
+              key={item.href}
+              className={`nav-link${activePath === item.href ? " is-active" : ""}`}
+              href={item.href}
+              aria-current={activePath === item.href ? "page" : undefined}
+              onClick={(event) => follow(event, item.href)}
+            >
+              {item.label}
+            </a>
+          ))}
+          {role === "printer" && <a className="nav-link" href="/in">Màn hình máy in</a>}
+        </nav>
+        <p className="sidebar-host">{hostName}</p>
+      </aside>
+      <main className="workspace">{children}</main>
+    </div>
+  );
+}

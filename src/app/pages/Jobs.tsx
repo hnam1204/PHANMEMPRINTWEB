@@ -1,0 +1,81 @@
+import { useCallback, useEffect, useState } from "react";
+import { JobRow } from "../components/JobRow";
+import { apiRequest, errorMessage, type Job, type UserRole } from "../types";
+
+export function JobsPage({ mode, role }: { mode: "queue" | "history"; role: UserRole }) {
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const refresh = useCallback(async () => {
+    const path = role === "sender" ? "/api/jobs" : "/api/printer/queue";
+    try {
+      const result = await apiRequest<{ data: { jobs: Job[] } }>(path);
+      setJobs(result.data.jobs);
+      setError("");
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, [role]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 5000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  const visibleJobs = jobs.filter((job) => mode === "queue"
+    ? ["QUEUED", "CLAIMED", "PRINTING", "UNCERTAIN"].includes(job.status)
+    : ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"].includes(job.status));
+
+  async function cancel(id: string) {
+    try {
+      await apiRequest(`/api/jobs/${id}/cancel`, { method: "POST" });
+      await refresh();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+
+  async function resolveUncertain(id: string, status: "COMPLETED" | "FAILED") {
+    setError("");
+    try {
+      await apiRequest(`/api/printer/jobs/${id}/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      await refresh();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+
+  return (
+    <section className="page-content">
+      <header className="page-header"><div><p className="eyebrow">Epson Temp Print</p><h1>{mode === "queue" ? "Hàng đợi" : "Lịch sử lệnh in"}</h1></div></header>
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      <section className="panel jobs-panel">
+        <div className="panel-heading"><h2>{mode === "queue" ? "Lệnh đang xử lý" : "Lệnh đã kết thúc"}</h2><button className="button button-small button-subtle" onClick={() => void refresh()}>Làm mới</button></div>
+        {loading ? <p className="empty-state" role="status">Đang tải dữ liệu…</p> : visibleJobs.length === 0 ? (
+          <p className="empty-state">{mode === "queue" ? "Không có lệnh nào đang chờ." : "Chưa có lệnh in trong lịch sử."}</p>
+        ) : (
+          <div className="job-list">{visibleJobs.map((job) => <JobRow
+            key={job.id}
+            job={job}
+            actions={role === "sender" && job.status === "QUEUED" ? (
+              <button className="button button-small button-danger" onClick={() => void cancel(job.id)}>Hủy lệnh</button>
+            ) : role === "printer" && job.status === "UNCERTAIN" ? (
+              <div className="job-action-group">
+                <button className="button button-small button-outline" onClick={() => void resolveUncertain(job.id, "COMPLETED")}>Xác nhận đã in</button>
+                <button className="button button-small button-danger" onClick={() => void resolveUncertain(job.id, "FAILED")}>Xác nhận chưa in</button>
+              </div>
+            ) : undefined}
+          />)}</div>
+        )}
+      </section>
+    </section>
+  );
+}
