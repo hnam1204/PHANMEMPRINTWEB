@@ -98,7 +98,7 @@ export async function authenticatedAccessEmail(request: Request, env: Env, now =
   if (!env.CF_ACCESS_AUD || !audience.includes(env.CF_ACCESS_AUD)) return null;
   if (typeof claims.exp !== "number" || claims.exp <= now || typeof claims.nbf === "number" && claims.nbf > now) return null;
   const email = normalizeEmail(claims.email);
-  if (!email || !isAdminEmail(env, email)) return null;
+  if (!email) return null;
   const endpoint = env.CF_ACCESS_TEAM_DOMAIN ? certificateEndpoint(env.CF_ACCESS_TEAM_DOMAIN) : null;
   if (!endpoint) return null;
   if (claims.iss !== new URL(endpoint).origin) return null;
@@ -119,7 +119,7 @@ export async function authenticatedAccessEmail(request: Request, env: Env, now =
 
 export async function requireAdmin(request: Request, env: Env): Promise<string | Response> {
   const email = await authenticatedAccessEmail(request, env);
-  if (email) return email;
+  if (email && isAdminEmail(env, email)) return email;
   return errorResponse("FORBIDDEN", "Bạn không có quyền quản trị thiết bị.", 403);
 }
 

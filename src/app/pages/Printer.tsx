@@ -18,9 +18,11 @@ const terminal = new Set(["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
 export function Printer({
   hostName,
   onChangeDevice,
+  onRefreshDevice,
 }: {
   hostName: string;
   onChangeDevice: () => void;
+  onRefreshDevice: () => Promise<void>;
 }) {
   const [ready, setReady] = useState(false);
   const [overview, setOverview] = useState<PrinterOverview | null>(null);
@@ -55,10 +57,11 @@ export function Printer({
     } catch (cause) {
       setReady(false);
       setError(errorMessage(cause));
+      await onRefreshDevice().catch(() => undefined);
     } finally {
       pollLock.current = false;
     }
-  }, []);
+  }, [onRefreshDevice]);
 
   useEffect(() => {
     let active = true;
@@ -75,6 +78,7 @@ export function Printer({
       void apiRequest("/api/printer/heartbeat", { method: "POST" }).catch((cause) => {
         setReady(false);
         setError(errorMessage(cause));
+        void onRefreshDevice().catch(() => undefined);
       });
     }, 20_000);
     return () => { window.clearInterval(poller); window.clearInterval(heartbeat); };

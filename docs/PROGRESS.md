@@ -76,3 +76,10 @@
 - Đưa consumer /devices vào cùng commit để App có route chạy được; phần quản trị/accessibility được hoàn thiện trong bước 4.
 - Gate: typecheck PASS; 68/68 test PASS; build PASS khoảng 79.6 kB gzip.
 - Browser Chrome local: init 201, me 200, pair 200, register 201; tab thứ hai 409 PRINTER_BUSY; không có console lỗi trên luồng bình thường.
+
+### Bước 4 — quản trị, hồi phục và kiểm thử giao diện
+- Thêm test render ba trạng thái thẻ Máy in, settings chỉ đọc, route /devices không có quyền, retry NO_DEVICE đúng một lần cùng idempotency key.
+- Test giới hạn 500 thiết bị dưới concurrent requests; JWT RS256 kiểm tra issuer/audience/hạn/chữ ký và ADMIN_EMAILS. Dev header bị từ chối ngoài loopback.
+- Admin đổi tên Enter thành công, hộp thoại bẫy Shift+Tab, Esc đóng; xác nhận hủy ghép và mất quyền ở poll tiếp theo đã chạy trên Chrome local.
+- Vitest frontend dùng config Node riêng vì module React CommonJS không tương thích bộ nạp Worker trên đường dẫn Windows; không thêm dependency.
+- Gate: typecheck PASS; 67 Worker/shared + 10 frontend = 77 test PASS; build PASS, bundle chính 79.79 kB gzip.

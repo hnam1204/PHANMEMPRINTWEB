@@ -18,7 +18,7 @@ export default defineConfig({
     }),
   ],
   test: {
-    include: ["src/**/*.test.ts"],
+    include: ["src/worker/**/*.test.ts", "src/shared/**/*.test.ts"],
     setupFiles: ["./src/worker/test-setup.ts"],
   },
 });

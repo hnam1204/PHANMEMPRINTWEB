@@ -5,7 +5,7 @@ const navItems = [
   { href: "/gui", label: "Gửi tài liệu", roles: ["sender"] },
   { href: "/queue", label: "Hàng đợi", roles: ["sender", "printer"] },
   { href: "/history", label: "Lịch sử", roles: ["sender", "printer"] },
-  { href: "/settings", label: "Cài đặt máy in", roles: ["sender", "printer"] },
+  { href: "/settings", label: "Cài đặt thiết bị", roles: ["sender", "printer"] },
 ];
 
 export function Layout({
