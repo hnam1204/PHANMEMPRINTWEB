@@ -1,0 +1,35 @@
+{
+  "name": "epson-temp-print",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "wrangler dev --local --port 8787",
+    "dev:web": "vite --host 127.0.0.1 --port 5173",
+    "db:migrate:local": "wrangler d1 migrations apply epson-temp-print --local",
+    "db:migrate:remote": "wrangler d1 migrations apply epson-temp-print --remote",
+    "deploy": "npm run build && wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.worker.json"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.2",
+    "@cloudflare/workers-types": "5.20261201.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2",
+    "wrangler": "4.170.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261129.1": true
+  }
+}
