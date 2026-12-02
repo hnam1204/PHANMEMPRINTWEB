@@ -1,41 +1,56 @@
 # Triển khai Cloudflare
 
-Tài liệu này chỉ mô tả các bước phát hành. Không tài nguyên Cloudflare hoặc cấu hình production nào được tạo từ phiên build cục bộ này.
+Chưa triển khai hay thay đổi tài nguyên production trong lần làm việc này.
 
-## Tạo và cấu hình tài nguyên một lần
+## Bindings và secrets
 
-Đăng nhập Wrangler bằng tài khoản Cloudflare có quyền phù hợp:
+Giữ DB (D1), FILES (R2), ASSETS. Đặt database_id thật thay placeholder trong wrangler.toml sau khi xác nhận đích. Cấu hình ENVIRONMENT=production là mặc định; assets chạy Worker trước để fail-closed khi cấu hình secret thiếu.
 
-```powershell
-npx wrangler login
-npx wrangler d1 create epson-temp-print
-npx wrangler r2 bucket create epson-temp-print-files
-```
-
-Lấy `database_id` từ kết quả lệnh D1 và thay ID placeholder trong `wrangler.toml`. Giữ nguyên binding `DB`, bucket binding `FILES`, tên bucket và đường dẫn thư mục migration. Không đưa token hoặc mã quản trị vào `wrangler.toml`.
-
-Đặt mã quản trị như secret Worker:
+Đặt secret bằng prompt, không truyền bản rõ trên command-line:
 
 ```powershell
-npx wrangler secret put PRINTER_ADMIN_CODE
+npx wrangler secret put PAIR_CODE_SECRET
 ```
 
-Nhập secret trực tiếp tại dấu nhắc Wrangler; không truyền nó làm tham số command-line.
+Giá trị CSPRNG ít nhất 32 ký tự. Không ghi vào Git/log. PAIR_CODE_TTL_MS=600000 là cấu hình không nhạy cảm. ADMIN_EMAILS là danh sách email phân cách dấu phẩy; CF_ACCESS_TEAM_DOMAIN là team origin HTTPS; CF_ACCESS_AUD là Application Audience từ Access.
+
+Cơ chế mã quản trị/PIN tĩnh cũ không còn được dùng. Sau chuyển đổi thành công, chủ môi trường xóa secret mã quản trị cũ khỏi bindings; không cần cung cấp giá trị cũ cho agent.
+
+Worker không có vòng đời startup kiểu tiến trình Node; fetch từ chối 503 và scheduled từ chối chạy nếu PAIR_CODE_SECRET thiếu hoặc dưới 32 ký tự. Kiểm tra /api/health trước nhận lưu lượng.
+
+## Cloudflare Access
+
+Bảo vệ toàn bộ hostname (assets và /api/*), yêu cầu đăng nhập phù hợp. Cho phép nhóm người gửi và nhóm admin theo Access policy, nhưng chỉ email trong ADMIN_EMAILS có quyền quản trị tại Worker.
+
+Worker xác minh Cf-Access-Jwt-Assertion: chữ ký RS256 qua /cdn-cgi/access/certs của team đã cấu hình, issuer, audience, exp/nbf và email. Header Cf-Access-Authenticated-User-Email hoặc X-Dev-Admin-Email ở production không cấp quyền.
+
+Không để origin khác bỏ qua Access; xem lại workers.dev route/policy trước công khai. Kiểm thử JWT tổng hợp local đã có; Access live vẫn NOT VERIFIED.
 
 ## Phát hành
-
-Kiểm tra source và schema trước khi deploy:
 
 ```powershell
 npm run typecheck
 npm test
 npm run build
+```
+
+Sau khi người vận hành xác nhận tài khoản, database, bucket, Access và thời gian phát hành:
+
+```powershell
 npm run db:migrate:remote
 npm run deploy
 ```
 
-`db:migrate:remote` thay đổi schema từ xa. Chạy nó khi đã xác nhận tài khoản, database ID và môi trường đích. Sau deploy, kiểm tra `GET /api/health`, chọn máy con, bật đúng một máy in, rồi gửi tài liệu thử theo checklist trong [OPERATIONS.md](OPERATIONS.md).
+Đây là hướng dẫn, chưa chạy hai lệnh trên trong phiên này.
 
-## Phát hành thay đổi schema
+## Nâng cấp schema và khôi phục
 
-Các migration đã áp dụng là bất biến. Tạo migration mới cho thay đổi tiếp theo; migration `0003_job_completion_time.sql` chỉ thêm cột nullable nên tương thích với các bản Worker cũ và các hàng hiện hữu. Khôi phục ứng dụng bằng bản Worker trước đó không cần xóa cột này.
+0004_devices_pairing.sql thêm bảng devices/pair_codes/rate_limits và cột bổ sung; giữ migrations 0001–0003 bất biến. Backup D1 trước thực thi; làm staging trước production.
+
+Dừng gửi mới, xử lý dứt điểm hoặc đợi 20 phút để hết các job cũ; phát hành migration và Worker+assets cùng bản. API tên máy/phiên cũ bị thay thế; các browser cũ khởi tạo identity mới và máy in cần ghép lại.
+
+Rollback ứng dụng: dùng Worker+assets trước đó cùng nhau; cột/bảng bổ sung có thể để nguyên, không drop/reset DB. Rollback sẽ phục hồi cơ chế cũ, nên cần kế hoạch của chủ hệ thống; không xóa metadata thiết bị mới một cách ngầm định.
+
+## Gate sau deploy
+
+/api/health, init/me cookie production đủ cờ, admin Access được phép, người thường bị 403, tạo/revoke/pair dùng một lần, Busy giữa hai tab, gửi/claim/status/file TTL, cron và in Epson. Xem COMPATIBILITY.md; build thành công chưa phải production-ready.

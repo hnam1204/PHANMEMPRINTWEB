@@ -58,7 +58,7 @@ export async function registerPrinter(request: Request, env: Env, now = Math.flo
         code: "PRINTER_BUSY",
         message: "Đã có máy in khác đang hoạt động.",
         holderHost: current.holder_host ?? "",
-      } }), { status: 409, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+      } }), { status: 409, headers: { ...securityHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
     }
     return errorResponse("PRINTER_NOT_PAIRED", "Thiết bị này không còn quyền nhận lệnh in.", 403);
   }

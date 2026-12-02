@@ -1,48 +1,68 @@
-# Thiết lập cục bộ
+# Thiết lập và ghép nối
 
-## Yêu cầu
+## Local
 
-- Node.js 24 trở lên và npm.
-- Cloudflare account chỉ cần khi tạo tài nguyên từ xa hoặc deploy.
-
-## Cài đặt
-
-Chạy từ thư mục gốc:
+Node.js 24+ và npm. Từ root:
 
 ```powershell
 npm install
 ```
 
-Tạo `.dev.vars` nếu chưa có, rồi đặt mã máy in dùng riêng cho môi trường local:
+Tạo hoặc cập nhật thủ công .dev.vars (không ghi đè giá trị đang dùng), tham khảo .env.example:
 
 ```dotenv
-PRINTER_ADMIN_CODE=replace-with-a-private-local-code
+PAIR_CODE_SECRET=<ít nhất 32 ký tự ngẫu nhiên riêng cho local>
+PAIR_CODE_TTL_MS=600000
+ADMIN_EMAILS=admin@example.test
 ```
 
-`.dev.vars` đã được Git bỏ qua. Không dùng mã local làm secret production và không đưa mã vào source hoặc log.
-
-Áp dụng schema cho D1 local và tạo bản giao diện:
+Không dùng secret local cho production. Không đưa secret vào source/log/command-line. Sau đó:
 
 ```powershell
 npm run db:migrate:local
 npm run build
-```
-
-Khởi chạy Worker cùng tài nguyên D1/R2 local:
-
-```powershell
 npm run dev
 ```
 
-Mở `http://127.0.0.1:8787`. Vite HMR có thể chạy riêng bằng `npm run dev:web` ở cổng 5173; proxy `/api` chuyển tiếp đến Worker ở cổng 8787.
+Mở http://127.0.0.1:8787 (dùng đúng 127.0.0.1 để có cookie dev không Secure). npm run dev tự đặt ENVIRONMENT=development và bind loopback. Cấu hình deploy vẫn production.
 
-Cron không tự chạy theo lịch trong `wrangler dev`. Để kích hoạt cleanup local thủ công từ cửa sổ terminal khác, chạy:
+npm run dev:web chạy Vite 5173 proxy API đến 8787. Proxy phải giữ Host và Origin của frontend; không sửa Worker để bỏ kiểm tra Origin. Nếu đổi proxy, kiểm tra lại request origin bằng chính origin trên thanh địa chỉ.
 
-```powershell
-curl.exe "http://127.0.0.1:8787/cdn-cgi/local/scheduled"
+## Quyền quản trị local
+
+Worker local hỗ trợ X-Dev-Admin-Email bằng một email trong ADMIN_EMAILS. Chỉ cấu hình header này trong profile/công cụ QA local hoặc gọi API loopback; không có form đăng nhập giả hay lưu email quản trị trong frontend. Ở production, dùng Cloudflare Access theo DEPLOY.md. Ngoài loopback, header dev không cấp quyền.
+
+Để dùng trang /devices local trong browser, thêm header trên bằng công cụ QA cho đúng origin loopback. Đây là kiểm thử development, không chứng minh Access live.
+
+## Ghép máy in — không nhập mã
+
+1. Admin đăng nhập bằng email nằm trong ADMIN_EMAILS, mở Thiết bị.
+2. Tìm thiết bị, bấm bút nếu muốn đổi tên dễ hiểu. Enter lưu, Esc hủy.
+3. Bấm Tạo mã ghép máy in. Mã có hiệu lực mặc định 10 phút, chỉ hiển thị một lần. Tạo lại sẽ thu hồi mã trước đó.
+4. Chọn Sao chép liên kết ghép nối hoặc Sao chép lệnh Chrome/Edge.
+5. Trên máy tính cắm Epson, mở liên kết bằng Chrome/Edge hoặc shortcut chứa lệnh vừa sao chép. Không gõ mã vào web.
+6. /in xóa fragment trước API, ghép rồi tự đăng ký nhận lệnh. Lần sau mở /in bằng cùng profile chỉ cần cookie.
+7. Tab khác không được giành khóa. Nếu reload/đổi tab và gặp Busy, đóng tab cũ, chờ lease tối đa 90 giây rồi Thử lại kết nối.
+8. Gửi PDF/JPEG/PNG từ thiết bị khác, xem trước và in thử; chỉ xác nhận hoàn thành sau kiểm tra giấy.
+
+Các lệnh gợi ý có dạng:
+
+```text
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --kiosk-printing --app=https://<domain>/in#pair=<CODE>
+"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --kiosk-printing --app=https://<domain>/in#pair=<CODE>
 ```
 
-## Kiểm tra tự động
+Mã là vật ghép nối dùng một lần; không gửi ảnh chụp, log hoặc shortcut chứa mã còn hiệu lực vào nơi công khai.
+
+## Tìm đúng executable và tạo shortcut
+
+Mở chrome://version hoặc edge://version, xem Executable Path. Chrome theo user thường nằm dưới %LOCALAPPDATA%\Google\Chrome\Application\chrome.exe; Edge có thể nằm Program Files hoặc Program Files (x86). Dùng đường dẫn thực tế, giữ dấu ngoặc kép quanh đường dẫn có khoảng trắng.
+
+Desktop Windows: tạo Shortcut, dán executable + --kiosk-printing + --app=… vào Target. Lệnh sinh sẵn là gợi ý có thể chỉnh. Sau ghép có thể thay URL shortcut thành /in không còn fragment.
+
+--kiosk-printing phụ thuộc browser/profile và Epson mặc định. Không coi flag là bằng chứng in giấy thành công. Chọn đúng máy Epson mặc định và theo COMPATIBILITY.md.
+
+## Kiểm tra
 
 ```powershell
 npm run typecheck
@@ -50,14 +70,6 @@ npm test
 npm run build
 ```
 
-Vitest chạy Worker trong môi trường tương thích Cloudflare với D1 và R2 giả lập cục bộ. Nó kiểm tra logic API; không mô phỏng máy Epson hoặc xác nhận giấy đã in.
+npm test gồm Worker/shared trong workerd D1/R2 và frontend trong Node. Không giả lập được Epson. Dữ liệu local thường ở .wrangler/state; không xóa nếu chưa muốn mất dữ liệu. Lần QA này dùng .tmp/device-qa/state tách biệt.
 
-## Luồng thử local
-
-1. Mở ứng dụng và chọn **Máy con** với tên thiết bị.
-2. Mở một cửa sổ trình duyệt riêng, chọn **Máy in**, nhập cùng mã trong `.dev.vars`.
-3. Tải một PDF/JPG/PNG không nhạy cảm từ máy con.
-4. Xác nhận lệnh xuất hiện ở màn hình máy in, mở tài liệu, rồi chọn kết quả phù hợp.
-5. Kiểm tra hàng đợi, lịch sử và trạng thái hết hạn.
-
-Phiên D1/R2 local nằm trong `.wrangler/`; xóa thư mục đó chỉ khi chủ dự án chủ động muốn bỏ dữ liệu local.
+Cron production chạy mỗi phút. Để kiểm tra local, dùng chế độ wrangler dev --test-scheduled và endpoint /__scheduled, hoặc gọi runCleanup trong test; không coi wrangler dev mặc định là bằng chứng cron đã chạy.

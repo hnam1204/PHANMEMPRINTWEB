@@ -52,6 +52,18 @@ describe("device lifecycle integration", () => {
     expect(stored).toEqual({ host_name: d.label, device_id: d.id });
     expect((await (await call("/api/me", d.cookie)).json() as { data: { device: { label: string } } }).data.device.label).toBe("New label");
   });
+  it("keeps upload idempotency and prevents another device reading the job", async () => {
+    const d = await device(); const other = await device(); const key = crypto.randomUUID();
+    const upload = { fileName: "fixture.pdf", fileBase64: btoa("%PDF-1.7\nfixture"), copies: 1, paperSize: "A4", orientation: "PORTRAIT", colorMode: "MONO" };
+    const first = await call("/api/jobs", d.cookie, "POST", upload, false, { "Idempotency-Key": key });
+    expect(first.status).toBe(201);
+    const id = (await first.json() as { data: { job: { id: string } } }).data.job.id;
+    const repeat = await call("/api/jobs", d.cookie, "POST", upload, false, { "Idempotency-Key": key });
+    expect(repeat.status).toBe(200); expect((await repeat.json() as { data: { job: { id: string } } }).data.job.id).toBe(id);
+    expect((await call("/api/jobs", d.cookie, "POST", { ...upload, copies: 2 }, false, { "Idempotency-Key": key })).status).toBe(409);
+    expect((await call(`/api/jobs/${id}`, other.cookie)).status).toBe(404);
+    expect((await call(`/api/jobs/${id}/cancel`, other.cookie, "POST")).status).toBe(404);
+  });
   it("requires pairing and desktop Chrome/Edge, then releases and invalidates a revoked printer", async () => {
     const d = await device();
     expect((await call("/api/printer/register", d.cookie, "POST", { session_id: session })).status).toBe(403);

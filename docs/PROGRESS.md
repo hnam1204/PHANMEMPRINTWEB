@@ -91,3 +91,17 @@
 - Browser Chrome local: screenshot desktop/mobile đã xem, 320px/390px không tràn ngang; bảng đổi thành card, vùng nút đo >=44px; thông báo unsupported/invalid code/403 đúng. Giả lập UA không được coi là Safari thật.
 - Tool DevTools từ chối đường dẫn workspace khi upload file và lưu screenshot; screenshot đã xem trực tiếp, upload bằng picker từ đĩa còn BLOCKED trong công cụ.
 - Gate: typecheck PASS; 68 Worker/shared + 11 frontend = 79 test PASS; build PASS, main 79.83 kB gzip (<120 KB).
+
+### Bước 6 — tài liệu, rà soát và bàn giao
+- Tạo BUILD_SPEC.md và UI_UX_UPGRADE.md từ source/attachment do bản gốc vắng mặt; đồng bộ SETUP/OPERATIONS/DEPLOY/DECISIONS/.env.example/README.
+- COMPATIBILITY.md ghi Chrome158 Windows local và viewport 320/390/768/1024/1440 đã kiểm tra; mọi browser/thiết bị thật thiếu đều có chưa thử + bước cụ thể. Kiosk→Epson và Access live chưa thử.
+- Cuối cùng: typecheck PASS; 69 Worker/shared + 11 frontend = 80 test PASS; build PASS, main 79.83 kB gzip. Independent Python gzip = 79075 bytes (<120 KiB); mức compression khác Vite nên số bytes hơi khác.
+- Mutation review: bỏ điều kiện kiểm tra Origin làm integration test thất bại (201 thay vì 403); source đã được khôi phục, full suite lại PASS.
+- Kiểm tra source: không còn mã quản trị/PIN tĩnh/INVALID_HOST; frontend không gửi sender_host, không API Safari14 bị cấm; nhãn snapshot server và giữ TTL/claim/state machine.
+- git diff --check PASS sau chỉnh whitespace tài liệu. Không thêm dependency, không deploy hoặc migration remote. Database QA riêng đã áp dụng cả bốn migration.
+- Browser kiểm tra lại /in chưa ghép chỉ hướng dẫn, role1440 chỉ có hai radio và không tràn ngang. Đóng các tab QA, dừng đúng cây tiến trình server QA ở cổng8790; giữ dữ liệu local hiện hữu.
+- Các khác biệt đầy đủ được ghi trong DECISIONS.md; commit bước3 tích hợp consumer bước4, bước4 có test/quyền/admin riêng. Không coi các commit trung gian là bản có thể phát hành độc lập.
+
+## Verdict nâng cấp
+
+Source/local: CONDITIONALLY READY, đã hoàn thành sáu phần triển khai và tài liệu. Production/hardware: NOT VERIFIED; cần cấu hình Access/secret thật, nghiệm thu browser đích, upload UI thật và Epson theo COMPATIBILITY.md. Không có tuyên bố đã in giấy hoặc đã chạy production.

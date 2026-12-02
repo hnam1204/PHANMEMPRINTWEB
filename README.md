@@ -8,10 +8,13 @@ Yêu cầu Node.js 24 trở lên và npm. Xem [hướng dẫn thiết lập](doc
 
 ```powershell
 npm install
+# Cấu hình PAIR_CODE_SECRET và ADMIN_EMAILS trong .dev.vars theo docs/SETUP.md trước khi chạy.
 npm run db:migrate:local
 npm run build
 npm run dev
 ```
+
+Thiết bị tự nhận diện bằng cookie. Admin quản lý tại `/devices`, tạo liên kết/shortcut ghép máy in một lần; không nhập tên máy hoặc mã ở giao diện gửi/in. Xem [ma trận tương thích](docs/COMPATIBILITY.md) và [đặc tả hiện tại](BUILD_SPEC.md).
 
 Giao diện phát triển nóng có thể chạy song song bằng `npm run dev:web`; cần Worker ở cổng 8787.
 

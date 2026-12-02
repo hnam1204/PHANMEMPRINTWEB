@@ -1,38 +1,54 @@
-# Vận hành
+# Vận hành thiết bị và in tạm
 
-## Phiên và quyền truy cập
+## Cookie và identity
 
-- Phiên máy con hết hạn sau 12 giờ. Cookie chỉ được gửi đến API, có `HttpOnly`, `SameSite=Strict` và được đánh dấu `Secure` trên HTTPS.
-- Máy in giữ khóa độc quyền bằng lease 90 giây; trình duyệt gia hạn mỗi 20 giây khi trang đang hoạt động.
-- Mã quản trị sai bị chặn sau 5 lần trong cửa sổ 15 phút. Không ghi mã hoặc nội dung yêu cầu nhạy cảm vào log.
-- Nếu trình duyệt máy in đóng hoặc mất kết nối, chờ lease hết hạn trước khi bật máy in thay thế.
+Cookie thiết bị tối đa 400 ngày, HttpOnly, SameSite=Lax; production Secure + __Host-. Gia hạn khi còn dưới 300 ngày, không quá một lần/ngày.
 
-## Tuổi thọ tệp và xử lý lỗi
+- Xóa cookie/site data hoặc mở phiên ẩn danh mới tạo identity mới. Không phát hiện ẩn danh bằng fingerprint.
+- Máy in mất cookie phải ghép lại qua admin; không phục hồi quyền chỉ bằng tên máy.
+- Chrome: Settings → Privacy and security → Site settings → View permissions and data stored across sites → tìm đúng domain → xóa dữ liệu đúng site. Thao tác này làm mất identity máy in.
+- Các profile/browser trên cùng máy được xem là các thiết bị riêng. Nhãn có thể trùng vì admin đặt giống nhau; đối chiếu seq/OS/browser/lần cuối thấy rồi đổi nhãn rõ ràng. Không tự gộp theo nhãn hoặc IP.
+- Thiết bị chưa ghép không xuất hiện hơn 90 ngày được cron xóa; thiết bị đã ghép được giữ.
+- Nếu cookie bị chặn: bật cookie cho site và Cloudflare Access, bấm Thử lại. Không có token trong localStorage để thay cookie.
 
-- Mỗi lệnh hết hạn sau 20 phút. API từ chối truy cập sau TTL; Cron mỗi phút đánh dấu `EXPIRED` và xóa object R2.
-- Object được xóa ngay khi lệnh chuyển sang `COMPLETED` hoặc `CANCELLED`. Nếu xóa R2 lỗi, Cron thử lại.
-- Lệnh `CLAIMED` bị bỏ dở được đưa về hàng đợi tối đa ba lần; sau đó chuyển `FAILED`.
-- Lease hết hạn khi lệnh đang `PRINTING` chuyển sang `UNCERTAIN`, không tự gửi in lần nữa để tránh in trùng.
-- Máy in có thể xử lý `UNCERTAIN` bằng một trong hai xác nhận: đã in xong (`COMPLETED`) hoặc xác nhận chưa in (`FAILED`). Chỉ xác nhận dựa trên việc kiểm tra bản in thực tế.
+## Quản trị
 
-## Theo dõi
+ADMIN_EMAILS đối chiếu với email JWT Access đã xác minh ở mỗi endpoint admin. Người thường không được liệt kê/sửa/xóa/ghép bằng quyền admin.
 
-```powershell
-npx wrangler tail
-npx wrangler d1 migrations list epson-temp-print --remote
-```
+Hủy ghép = printer_paired=0 + nhả khóa ngay. Xóa = cookie hiện tại mất hiệu lực, lần sau là thiết bị mới. Lệnh cũ giữ snapshot nhãn; xóa thiết bị không xóa lịch sử tài chính/nghiệp vụ của lệnh.
 
-Log chỉ chứa mã sự kiện tổng quát và số lượng dọn dẹp. Không bật ghi nội dung PDF, tên tệp chưa lọc, cookie, secret hoặc token.
+Mã ghép mặc định 10 phút, một lần; tạo mã mới thu hồi mã cũ. Đóng dialog mất khả năng xem lại. Có thể thu hồi mã đang hiệu lực từ trang Thiết bị mà không cần biết mã.
 
-## Nghiệm thu trên máy Epson thật
+5 lần sai trong 10 phút theo cả device và HMAC IP: khóa 15 phút. Giữ Retry-After; không lặp request tự động để né giới hạn. Tạo device tối đa 20/giờ/IP-HMAC và 500 tổng.
 
-Các kiểm tra tự động không thay thế xác minh phần cứng. Trên máy trạm và máy in đích:
+## Khóa máy in
 
-1. Bật máy in Epson, kiểm tra driver, giấy và kết nối máy trạm.
-2. Mở màn hình **Máy in**, giữ trang hoạt động và xác nhận trạng thái lease.
-3. Gửi một PDF/JPG/PNG thử từ thiết bị khác, kiểm tra xem trước và tùy chọn bản sao/khổ/hướng/màu.
-4. Mở hộp thoại in của hệ điều hành, chọn đúng Epson và in tài liệu thử.
-5. Kiểm tra bản giấy, sau đó mới xác nhận `COMPLETED`; nếu kết quả không chắc chắn, xử lý qua `UNCERTAIN` và không tự động in lại.
-6. Gửi một lệnh thử khác rồi xác nhận lease hết hạn, trạng thái và việc xóa tệp theo TTL.
+Lease 90 giây, heartbeat 20 giây. Khóa gắn cookie thiết bị, cookie phiên in và session_id của page/tab. Tab thứ hai không thể dùng cookie chia sẻ để chiếm lease của tab đầu. Reload tạo session_id mới; chờ lease cũ hết hạn nếu Busy.
 
-Ghi nhận model máy in, driver và kết quả từng bước tại lần nghiệm thu phần cứng. Không coi việc hộp thoại đóng hoặc Worker trả HTTP 200 là bằng chứng máy đã in.
+Máy in chỉ Chrome/Edge desktop. Trình duyệt gửi/admin có thể là mobile, Firefox/Safari; xem matrix thực nghiệm.
+
+## TTL và lỗi
+
+- Tệp hết hạn sau 20 phút theo server. API chặn sau TTL dù cron chưa chạy.
+- Cron mỗi phút xóa R2 và chuyển trạng thái; COMPLETED/CANCELLED xóa file ngay, xóa lỗi được retry bằng cron.
+- Claim bỏ dở được requeue tối đa ba lần. PRINTING mất lease chuyển UNCERTAIN, không tự in lại.
+- Chỉ xác nhận COMPLETED sau kiểm tra giấy. Hộp thoại đóng hay HTTP 200 không chứng minh có bản giấy.
+- Gửi lại cùng nội dung sau lỗi mạng dùng cùng idempotency key ở UI; đổi file/tùy chọn tạo lần gửi mới.
+
+## Log và lưu trữ
+
+Không log mã, cookie token, token_hash/code_hash, email kèm code, IP thô hoặc nội dung tệp. rate_limits chỉ lưu HMAC IP. created_by/first_email là metadata được phân quyền, không trả hash qua API.
+
+Cron giữ pair_codes đã dùng/hết hạn đến 7 ngày để quản lý trạng thái rồi xóa; rate_limits được dọn khi khóa/cửa sổ hết hiệu lực. Lịch sử job giữ quy tắc hiện có.
+
+## Nghiệm thu Epson — chưa thử
+
+1. Ghi model Epson, OS, driver, browser/version và profile.
+2. Admin tạo link mới, mở shortcut --kiosk-printing trên máy cắm Epson; xác nhận fragment biến mất và máy in active.
+3. Thiết bị khác gửi PDF/JPEG/PNG; kiểm tra nhãn và TTL.
+4. Chờ claim, xem trước; bấm Mở hộp thoại in Epson; xác nhận đúng Epson, copies, khổ, hướng và màu trong driver.
+5. Kiểm tra giấy; sau đó xác nhận COMPLETED. Nếu chưa chắc, dùng UNCERTAIN và đối chiếu trước khi in lại.
+6. Mở tab thứ hai, phải Busy; hủy ghép, mọi thao tác máy in phải bị từ chối; ghép lại bằng link mới.
+7. Kiểm tra mất mạng/đóng tab/lease hết hạn; không in trùng; file quá TTL không truy cập được.
+
+Ghi kết quả thật trong COMPATIBILITY.md. Không đánh dấu PASS từ source/build.

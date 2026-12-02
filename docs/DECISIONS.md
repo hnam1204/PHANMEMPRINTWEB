@@ -1,28 +1,50 @@
-# Quyết định kỹ thuật
+# Quyết định kỹ thuật — nâng cấp 2026-12-02
 
-## Phạm vi nguồn đầu vào
+## Nguồn
 
-Thư mục `PRINT WEB` không có `BUILD_SPEC.md`, `design/role.html`, `design/gui.html` hoặc `design/in.html`. Chỉ có ba ảnh giao diện và mục tiêu xây dựng. Vì vậy các yêu cầu có trong mục tiêu được giữ nguyên; những chi tiết chỉ được mô tả trong tài liệu bị thiếu được đánh dấu là giả định, không coi là đặc tả đã xác minh.
+Đã đọc attachment 9ebf612a-1eeb-4107-b7bc-0e8d8f1ae773/pasted-text-1.txt. BUILD_SPEC.md và UI_UX_UPGRADE.md gốc vắng mặt; tạo lại tài liệu source hiện tại có ghi nguồn và giới hạn, không giả vờ đã đọc bản gốc.
 
-## Stack được suy ra
+## Giữ kiến trúc và dependency
 
-- React + TypeScript + Vite cho giao diện: mục tiêu yêu cầu các màn hình `Role.tsx`, `Send.tsx`, `Printer.tsx`.
-- Cloudflare Worker + D1 + R2, Wrangler và Vitest: được nêu trực tiếp trong mục tiêu.
-- Dùng plugin Vitest chính thức của Cloudflare để kiểm thử trong Workers runtime và bindings D1/R2; phiên bản được khóa theo tương thích peer dependency hiện tại.
-- Không thêm thư viện PDF; trình duyệt và hệ điều hành xử lý hộp thoại in gốc.
+Dùng src/app và src/worker sẵn có; không tạo cây web/worker song song, không thêm package, PDF library hoặc thư viện UI. React/Vite + Workers/D1/R2 tiếp tục là runtime.
 
-Tham khảo tài liệu chính thức: [React với TypeScript](https://react.dev/learn/typescript), [Vite](https://vite.dev/guide/), [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/), [D1 local development](https://developers.cloudflare.com/d1/best-practices/local-development/), [R2 development](https://developers.cloudflare.com/r2/buckets/development-environment/), [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/).
+## Identity
 
-## Quyết định còn tạm thời
+Cookie ngẫu nhiên và SHA-256, không fingerprint; metadata OS/browser là nhãn và tương thích. Dùng seq AUTOINCREMENT làm primary key nội bộ, id UUID UNIQUE. Trigger gán label trong transaction insert để không cần MAX(seq)+1 dễ race. Hai cột expiry/refreshed hỗ trợ sliding renewal atomic.
 
-- Năm giai đoạn trong mục 14 của `BUILD_SPEC.md` không thể đọc vì tệp không có; tiến độ sẽ dùng năm lát cắt theo phạm vi thực tế và ghi rõ đây là cách chia tạm.
-- Mẫu giao diện có email, tên file và số liệu minh họa nhưng không có nhà cung cấp xác thực hay API nguồn. Không đưa các giá trị này vào dữ liệu chạy thật; danh tính hiển thị dùng tên máy do người dùng nhập.
-- Web Worker không thể gọi Windows Spooler trực tiếp. Màn hình máy in sẽ dùng hộp thoại in của trình duyệt; việc đóng hộp thoại không chứng minh đã có giấy in, do đó kết quả phải được người vận hành xác nhận và trạng thái mơ hồ dùng `UNCERTAIN`.
-- Chỉ tạo cấu hình local; không tạo tài nguyên Cloudflare, đặt secret thật hoặc deploy từ phiên làm việc này.
+Nhãn chỉ quản trị sửa; thay UA/metadata không tự đổi label đã hiển thị. first_email chỉ lưu email từ identity đã xác minh.
 
-## Bổ sung triển khai và vận hành
+## Pairing và quyền admin
 
-- Cookie phiên có `Path=/api` để phiên máy con dùng được cả endpoint `/api/settings/host`; API tiếp tục phân biệt quyền bằng tên cookie và token hash lưu trong D1.
-- Trạng thái do máy in cập nhật được kiểm tra lại trong câu lệnh chuyển trạng thái cùng với token lease còn hiệu lực. Cron chỉ tự chuyển lệnh thất bại khi một claim đã hết lease; thao tác thủ công phải có phiên máy in hợp lệ.
-- `completed_at` là thời điểm chuyển sang `COMPLETED`; số liệu “hôm nay” dùng ngày Việt Nam UTC+7 thay vì thời điểm tạo lệnh hoặc timezone của host.
-- Lệnh `UNCERTAIN` cần người vận hành xác nhận `COMPLETED` hoặc `FAILED`; không tự claim lại vì có nguy cơ in trùng.
+Mã 31 alphabet, rejection sampling và regenerate cả mã nếu thiếu class; HMAC secret riêng thay PIN tĩnh. Consumption/cấp quyền cùng D1 batch; tạo mã mới thu hồi mã cũ trong transaction. Danh sách admin không đọc lại mã/hash.
+
+Access JWT xác minh bằng Web Crypto, không thêm package. Development-only header chỉ được chấp nhận ở loopback, mặc định deploy production. Email thường được xác thực không đồng nghĩa admin.
+
+## Printer lease
+
+Giữ lease và state machine; thêm device ID + per-page session ID. Cookie phiên chia sẻ giữa tab là chưa đủ. iframe không đặt custom header nên truyền session_id trong query; đây không phải bearer secret, vẫn cần cả hai cookie. Không đặt device token hoặc code trong query.
+
+Mỗi reload là page mới nên có thể phải đợi lease 90 giây. Đây là đánh đổi bảo vệ tab duplicate không giành khóa.
+
+## Upload và schema tương thích
+
+Mọi write phải JSON nên thay upload multipart bằng JSON/base64; body được giới hạn theo encoded size và file được kiểm tra bytes/magic. Giữ 20 MiB nhưng payload tăng ~33%; cần nghiệm thu tài liệu lớn/máy cấu hình thấp.
+
+Giữ tên print_jobs.host_name (snapshot tương đương sender_host) và printer_lock.holder_device_id (tương đương holder), tránh rename/mất dữ liệu. device_id được ghi cho job mới. Sender cũ không tiếp tục được sau phát hành, cần drain/expire job cũ trước nâng cấp.
+
+## Frontend và kiểm thử
+
+Cookie là identity, localStorage chỉ lưu role; không dùng localStorage để cấp quyền. init trước route; code fragment được xóa trước init/fetch. Modal div thay HTML dialog để hỗ trợ Safari14.
+
+Vitest Worker cho D1/R2 và Vitest Node cho React render/helpers. Tách do loader CommonJS React lỗi trên Worker với path Windows; không thêm dependency. Build target là điều kiện compile, không phải bằng chứng runtime Safari/Firefox/Edge cũ.
+
+## Những khác biệt so với attachment
+
+- Migration 0004 thay vì 0002 đã tồn tại; giữ lịch sử.
+- ua.ts ở src/worker theo conventions, không tạo lib/ua.ts trùng lặp.
+- Giữ tên schema/source hiện hữu và thêm cột, không đổi tên theo pseudo-schema.
+- Tạo lại hai tài liệu bị thiếu, không xác minh whitelist gốc; không thêm dependency.
+- Tích hợp consumer trang Thiết bị trong commit bước 3 để App không tham chiếu module thiếu; bước 4 thêm kiểm thử admin, vẫn có commit riêng.
+- Request-time fail-closed phù hợp Cloudflare bindings thay startup process.
+- Không kiểm chứng máy in Epson, shortcut kiosk, Access live hay browser/OS không có; matrix ghi chưa thử.
+- Công cụ DevTools không cho truy cập path workspace để upload/lưu ảnh; chỉ xem screenshot trực tiếp. Picker file từ đĩa chưa xác minh bằng browser, API upload đã test D1/R2.
