@@ -19,3 +19,10 @@ Tham khảo tài liệu chính thức: [React với TypeScript](https://react.de
 - Mẫu giao diện có email, tên file và số liệu minh họa nhưng không có nhà cung cấp xác thực hay API nguồn. Không đưa các giá trị này vào dữ liệu chạy thật; danh tính hiển thị dùng tên máy do người dùng nhập.
 - Web Worker không thể gọi Windows Spooler trực tiếp. Màn hình máy in sẽ dùng hộp thoại in của trình duyệt; việc đóng hộp thoại không chứng minh đã có giấy in, do đó kết quả phải được người vận hành xác nhận và trạng thái mơ hồ dùng `UNCERTAIN`.
 - Chỉ tạo cấu hình local; không tạo tài nguyên Cloudflare, đặt secret thật hoặc deploy từ phiên làm việc này.
+
+## Bổ sung triển khai và vận hành
+
+- Cookie phiên có `Path=/api` để phiên máy con dùng được cả endpoint `/api/settings/host`; API tiếp tục phân biệt quyền bằng tên cookie và token hash lưu trong D1.
+- Trạng thái do máy in cập nhật được kiểm tra lại trong câu lệnh chuyển trạng thái cùng với token lease còn hiệu lực. Cron chỉ tự chuyển lệnh thất bại khi một claim đã hết lease; thao tác thủ công phải có phiên máy in hợp lệ.
+- `completed_at` là thời điểm chuyển sang `COMPLETED`; số liệu “hôm nay” dùng ngày Việt Nam UTC+7 thay vì thời điểm tạo lệnh hoặc timezone của host.
+- Lệnh `UNCERTAIN` cần người vận hành xác nhận `COMPLETED` hoặc `FAILED`; không tự claim lại vì có nguy cơ in trùng.
