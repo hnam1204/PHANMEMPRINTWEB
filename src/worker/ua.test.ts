@@ -48,4 +48,8 @@ describe("device detection", () => {
   it("uses a generic label for an unknown device", () => {
     expect(deviceLabel(4, { os: null, browser: null })).toBe("Máy 4 · Thiết bị khác");
   });
+  it("prefers explicit Client Hints and never treats iOS Edge as Chromium", () => {
+    expect(parseUserAgent({ platform: '"Android"', mobile: "?1", brands: '"Microsoft Edge";v="120"', userAgent: "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36" })).toMatchObject({ os: "Android", browser: "Edge", device_type: "mobile", chromium: true });
+    expect(parseUserAgent({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 EdgiOS/120.0 Mobile Safari/605.1.15" })).toMatchObject({ os: "iOS", browser: "Edge", device_type: "mobile", chromium: false });
+  });
 });

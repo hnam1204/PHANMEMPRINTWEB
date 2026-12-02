@@ -56,6 +56,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}, retryD
     error.retryAfter = Number(response.headers.get("Retry-After")) || undefined;
     if (error.code === "NO_DEVICE" && retryDevice && path !== "/api/device/init" && path !== "/api/me") {
       await initializeDevice();
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("etp:device-changed"));
       return apiRequest<T>(path, init, false);
     }
     throw error;

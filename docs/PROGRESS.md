@@ -83,3 +83,11 @@
 - Admin đổi tên Enter thành công, hộp thoại bẫy Shift+Tab, Esc đóng; xác nhận hủy ghép và mất quyền ở poll tiếp theo đã chạy trên Chrome local.
 - Vitest frontend dùng config Node riêng vì module React CommonJS không tương thích bộ nạp Worker trên đường dẫn Windows; không thêm dependency.
 - Gate: typecheck PASS; 67 Worker/shared + 10 frontend = 77 test PASS; build PASS, bundle chính 79.79 kB gzip.
+
+### Bước 5 — tương thích và quyền riêng tư
+- Build target Chrome87/Edge88/Firefox78/Safari14/iOS14; không API mới chưa có trên Safari14 trong frontend.
+- Clipboard fallback khi thiếu hoặc bị từ chối; input file accept đúng ba MIME; nhãn cảm ứng không kéo thả; vùng nút >=44px; safe area và 100vh fallback; modal div có focus trap/Esc.
+- Xóa cache tên máy legacy khi khởi động; cập nhật /api/me sau recovery NO_DEVICE.
+- Browser Chrome local: screenshot desktop/mobile đã xem, 320px/390px không tràn ngang; bảng đổi thành card, vùng nút đo >=44px; thông báo unsupported/invalid code/403 đúng. Giả lập UA không được coi là Safari thật.
+- Tool DevTools từ chối đường dẫn workspace khi upload file và lưu screenshot; screenshot đã xem trực tiếp, upload bằng picker từ đĩa còn BLOCKED trong công cụ.
+- Gate: typecheck PASS; 68 Worker/shared + 11 frontend = 79 test PASS; build PASS, main 79.83 kB gzip (<120 KB).

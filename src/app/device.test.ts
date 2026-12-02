@@ -25,4 +25,10 @@ describe("browser device helpers", () => {
     expect(printerAvailability({ printerSupported: true, device: { printerPaired: false } })).toBe("unpaired");
     expect(printerAvailability({ printerSupported: true, device: { printerPaired: true } })).toBe("available");
   });
+  it("falls back when Clipboard API exists but denies permission", async () => {
+    const area = { value: "", style: {}, setAttribute: vi.fn(), focus: vi.fn(), select: vi.fn(), remove: vi.fn() };
+    const doc = { createElement: vi.fn(() => area), body: { appendChild: vi.fn() }, activeElement: null, execCommand: vi.fn(() => true) };
+    await copyText("test", { clipboard: { writeText: vi.fn(async () => { throw new Error("Permission denied"); }) } }, doc as unknown as Document);
+    expect(doc.execCommand).toHaveBeenCalledWith("copy"); expect(area.remove).toHaveBeenCalled();
+  });
 });

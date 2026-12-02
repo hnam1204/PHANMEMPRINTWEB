@@ -13,7 +13,7 @@ import { apiRequest, initializeDevice, errorMessage, type ApiError, type UserRol
 // Remove the secret fragment before mounting, including before init/fetch.
 const pairingCode = takePairCode(window.location, window.history);
 function savedRole(): UserRole | null {
-  try { const value = localStorage.getItem("etp:role"); return value === "sender" || value === "printer" ? value : null; } catch { return null; }
+  try { localStorage.removeItem("epson-temp-print:device"); const value = localStorage.getItem("etp:role"); return value === "sender" || value === "printer" ? value : null; } catch { return null; }
 }
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
@@ -36,8 +36,8 @@ export function App() {
   useEffect(() => { void boot(); const listener = () => setPath(window.location.pathname); window.addEventListener("popstate", listener); return () => window.removeEventListener("popstate", listener); }, [boot]);
   useEffect(() => {
     const refresh = () => { if (document.visibilityState === "visible") void reload().catch(() => undefined); };
-    window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh);
-    return () => { window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
+    window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh); window.addEventListener("etp:device-changed", refresh);
+    return () => { window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); window.removeEventListener("etp:device-changed", refresh); };
   }, [reload]);
   const navigate = useCallback((destination: string) => { window.history.pushState(null, "", destination); setPath(destination); }, []);
   const selectRole = useCallback((next: UserRole) => { try { localStorage.setItem("etp:role", next); localStorage.removeItem("epson-temp-print:device"); } catch { /* Optional preference storage. */ } setRole(next); navigate(next === "sender" ? "/gui" : "/in"); }, [navigate]);
