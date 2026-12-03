@@ -1,4 +1,4 @@
-name = "epson-temp-print"
+name = "phanmemjiroweb"
 main = "src/worker/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = true
@@ -15,7 +15,7 @@ run_worker_first = true
 [[d1_databases]]
 binding = "DB"
 database_name = "epson-temp-print"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "4b236c6e-532a-4d1c-81a2-27fca59f50b0"
 migrations_dir = "migrations"
 
 [[r2_buckets]]
