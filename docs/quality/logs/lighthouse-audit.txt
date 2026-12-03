@@ -1,0 +1,16 @@
+﻿Lighthouse navigation audits — Chrome DevTools local server http://127.0.0.1:8877 (desktop, 2026-12-03). Performance category is not returned by this Lighthouse tool; separate performance traces were not captured.
+Output path requested under workspace was denied by browser tool's path allowlist. Raw full reports were written by tool to local temporary paths; summary preserved here.
+
+/ (isolated fresh context; exact URL confirmed)
+Accessibility 100; Best Practices 100; SEO 91; Agentic Browsing 50; passed 45 / failed 3; duration 8447.59 ms.
+Failed: robots.txt invalid (15 errors); llms.txt does not follow recommendations; ARD manifest invalid.
+
+/gui (exact URL confirmed)
+Accessibility 93; Best Practices 100; SEO 91; Agentic Browsing 25; passed 42 / failed 5; duration 8431.98 ms.
+Failed: file input has no associated accessible label (src/app/components/FileDrop.tsx, associated control shown by Lighthouse); robots.txt invalid (15 errors); accessibility tree not well-formed for that unlabeled control; llms.txt does not follow recommendations; ARD manifest invalid.
+
+/in (exact URL confirmed)
+Accessibility 100; Best Practices 100; SEO 91; Agentic Browsing 50; passed 41 / failed 3; duration 8680.29 ms.
+Failed: robots.txt invalid (15 errors); llms.txt does not follow recommendations; ARD manifest invalid.
+
+All routes responded and Lighthouse completed. Audit tool omits Performance; see note above. A prior attempt to set an explicit output directory was rejected because the browser audit runner does not allow that workspace path. Tool-created detailed reports were placed in its temporary directory.

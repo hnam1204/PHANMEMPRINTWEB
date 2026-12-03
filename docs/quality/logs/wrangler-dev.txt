@@ -1,0 +1,4 @@
+﻿port=8877
+pid=17732
+health_http=NOT_READY
+wrangler_logs=stored in temp and not copied

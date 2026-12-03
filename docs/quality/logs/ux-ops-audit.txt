@@ -1,0 +1,23 @@
+﻿UX, keyboard, error state, and operations document audit (2026-12-03)
+
+Design/viewport evidence:
+- Existing screenshots gui-360.jpg, gui-768.jpg, gui-1280.jpg, gui-1920.jpg in docs/quality/screenshots.
+- Compared 360px capture to UI_UX_UPGRADE.md responsive requirements. Form controls stack and fit the screen; no horizontal clipping visible in the stored viewport. Full original design source/approved Figma comparison is unavailable; visual assessment is limited to the included specification and screenshots.
+- Lighthouse /gui reports Accessibility 93 and a single input-label failure; see lighthouse-audit.txt.
+
+Keyboard runtime:
+- Chrome DevTools, local /gui. Twelve Tab presses reached brand link, four navigation links, printer status button, file input, visible file picker button, copies input, paper select, orientation select, color select. Shift+Tab moved backwards; disabled Send button is skipped.
+- The hidden native file input is separately keyboard-focusable and has no accessible name. This matches Lighthouse label finding at src/app/components/FileDrop.tsx:31-38. This is a confirmed accessibility issue.
+- Confirmation dialog opened by clicking Delete for first listed test device. Tab sequence looped Confirm -> Cancel -> Close -> Confirm; Shift+Tab moved reverse. Escape closed dialog and restored focus to the initiating Delete button. Device count remained 6; confirm action was not executed. Modal source implements focus trap/restore/Escape at src/app/components/Modal.tsx:6-26.
+
+Error screen runtime:
+- Local browser fetch was overridden only for GET /api/jobs to return simulated 503. /gui rendered the message in an assertive alert region and kept the form visible (a11y snapshot and visible wait result). This is a client-side fault simulation, not a real network loss test. Sources: src/app/pages/Send.tsx:90-91; src/app/types.ts:38-60.
+
+Operations documentation read:
+- docs/SETUP.md: local commands, development-only admin header and printer setup.
+- docs/OPERATIONS.md: identity/cookie recovery, admin, lock lease, TTL, cron, retry/UNCERTAIN, logs and hardware acceptance.
+- docs/DEPLOY.md: production bindings, secret handling, Access policy, migrations, rollback and post-deploy gate; explicitly says Access live is unverified.
+- docs/COMPATIBILITY.md: environment matrix and explicit missing real Epson/other-browser evidence.
+- docs/quality/logs/lighthouse-audit.txt records three URL audits and persistent robots.txt, llms.txt, ARD issues.
+
+No source-code changes were made for this audit. Browser state is confined to local test data and isolated contexts; the modal confirmation was canceled.

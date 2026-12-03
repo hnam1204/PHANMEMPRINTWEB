@@ -1,0 +1,10 @@
+﻿npm audit --json (current lockfile, 2026-12-03)
+total=4
+critical=0
+high=4
+moderate=0
+low=0
+@cloudflare/vitest-plugin severity=high direct=True suggested_fix=@cloudflare/vitest-plugin@0.0.0
+miniflare severity=high direct=False suggested_fix=@cloudflare/vitest-plugin@0.0.0
+wrangler severity=high direct=True suggested_fix=wrangler@3.107.3
+ws severity=high direct=False suggested_fix=@cloudflare/vitest-plugin@0.0.0

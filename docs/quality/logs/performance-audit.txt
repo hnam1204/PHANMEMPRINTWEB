@@ -1,0 +1,20 @@
+﻿Performance measurements (local Worker, loopback, 2026-12-03)
+API latency from docs/quality/logs/api-smoke.txt (small sample, not production):
+GET /api/jobs n=8 p50=16.45ms p95=20.25ms
+POST /api/jobs 1MiB n=5 p50=60.53ms p95=83.62ms
+POST /api/jobs 15MiB n=5 p50=613.27ms p95=704.92ms
+POST /api/printer/claim n=5 p50=17.50ms p95=21.67ms
+POST job status n=5 p50=63.69ms p95=75.78ms
+
+Idle /in browser observation: 113.49s; 82 API requests, 2601.1/hour. Routes: GET /api/printer/queue=38, POST /api/printer/claim=38, POST /api/printer/heartbeat=6. UI had no active print, no iframe, no canvas. Source timer targets: queue refresh every 3s and heartbeat every 20s in src/app/pages/Printer.tsx:76-83. Counts vary slightly with scheduler timing; observed idle requests are local only.
+
+Static D1 statement count per route path:
+GET /api/printer/queue: 5 statements = 2 in authenticatePrinter (device + printer session), 1 lock read, 1 counts aggregate, 1 jobs list (src/worker/printer.ts:71-84, 109-138; src/worker/devices.ts:196-202).
+POST /api/printer/claim: 3 statements = 2 authentication reads + 1 atomic claim UPDATE/RETURNING (src/worker/printer.ts:109-113; src/worker/state.ts:12-30).
+POST /api/printer/heartbeat: 4 statements = 2 auth reads + lock UPDATE + print_jobs lease UPDATE (src/worker/printer.ts:87-106).
+POST /api/printer/jobs/:id/status: at least 5 D1 statements = 2 auth reads + job SELECT + transition SELECT + transition UPDATE; terminal completion adds file_deleted_at UPDATE (src/worker/printer.ts:146-175; src/worker/state.ts:31-82; src/worker/jobs.ts:259-264).
+POST /api/jobs happy path: 4 D1 statements = device auth + idempotency lookup + INSERT + post-insert SELECT; R2 put is separate (src/worker/api.ts:61-64; src/worker/jobs.ts:85-90,116-205).
+
+Per observed /in requests: 38*5 + 38*3 + 6*4 = 328 D1 statements over 113.49s, approximately 10403 D1 statements/hour. This is a code-derived estimate from observed routes and assumes each D1 prepare call is one D1 statement.
+
+Resource lifecycle static scan: no URL.createObjectURL, URL.revokeObjectURL, or canvas use under src/app. One iframe is rendered only with currentJob and removed when currentJob clears (src/app/pages/Printer.tsx:25-27, 101-104, 167-188). Therefore there is no Blob URL to revoke; iframe lifecycle does not use a separate cleanup handler.
