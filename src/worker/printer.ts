@@ -163,6 +163,39 @@ export async function heartbeatPrinter(request: Request, env: Env, now = Math.fl
   return response;
 }
 
+export async function releasePrinter(
+  request: Request,
+  env: Env,
+  now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const body = await readJsonObject(request).catch(() => null);
+  const sessionId = request.headers.get("X-Printer-Session")
+    ?? new URL(request.url).searchParams.get("session_id")
+    ?? (body && typeof body.session_id === "string" ? body.session_id : null);
+  const device = await authenticateDevice(request, env, now);
+  const token = cookieValue(request, "printer_session");
+  let released = false;
+  if (device && token && sessionId && SESSION_ID_PATTERN.test(sessionId)) {
+    const tokenHash = await hashToken(token);
+    const host = await env.DB.prepare(
+      `UPDATE printer_hosts SET lease_expires_at = ?
+       WHERE device_id = ? AND token_hash = ? AND session_id = ? AND lease_expires_at > ?
+       RETURNING id, host_name`,
+    ).bind(now, device.id, tokenHash, sessionId, now).first<Pick<PrinterHostRow, "id" | "host_name">>();
+    if (host) {
+      released = true;
+      notifyHub(env, host.id, {
+        target: "senders",
+        event: { type: "host:status", active: false, hostName: host.host_name },
+      }, ctx);
+    }
+  }
+  const response = jsonResponse({ released });
+  response.headers.append("Set-Cookie", sessionCookie("printer_session", "", request, 0));
+  return response;
+}
+
 export async function claimNextJob(
   request: Request,
   env: Env,

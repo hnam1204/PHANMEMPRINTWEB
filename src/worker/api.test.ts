@@ -435,6 +435,24 @@ describe("API trust boundaries", () => {
     expect((await response.json()).error.code).toBe("PRINTER_BUSY");
   });
 
+  it("releases the active printer lock via POST /api/printer/release so another session can register cleanly", async () => {
+    const { cookie, sessionId } = await printerSession();
+    const release = await callApi("/api/printer/release", {
+      method: "POST",
+      headers: { Cookie: cookie, "X-Printer-Session": sessionId },
+      body: JSON.stringify({ session_id: sessionId }),
+    });
+    expect(release.status).toBe(200);
+    expect((await release.json()).data.released).toBe(true);
+
+    const next = await callApi("/api/printer/register", {
+      method: "POST",
+      headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36" },
+      body: JSON.stringify({ session_id: "b".repeat(32) }),
+    });
+    expect(next.status).toBe(201);
+  });
+
   it("rejects cross-origin state-changing requests", async () => {
     const response = await callApi("/api/sessions", {
       method: "POST",

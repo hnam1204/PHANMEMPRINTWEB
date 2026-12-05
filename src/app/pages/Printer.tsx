@@ -96,7 +96,10 @@ export function Printer({
   const pendingSync = useRef(false);
   const autoPrintedJobId = useRef<string | null>(null);
   const printingJobRef = useRef<Job | null>(null);
-  const registration = useRef<Promise<{ data: { code: string } }> | null>(null);
+  const registration = useRef<Promise<{ data: { code: string } } | null> | null>(null);
+  const readyRef = useRef(false);
+  readyRef.current = ready;
+  const tabChannelRef = useRef<BroadcastChannel | null>(null);
 
   const usbSupported = typeof navigator !== "undefined" && Boolean((navigator as NavigatorWithUsb).usb);
 
@@ -196,20 +199,82 @@ export function Printer({
   }, []);
 
   useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("etp:printer-tab");
+    tabChannelRef.current = channel;
+    channel.onmessage = (event) => {
+      const msg = event.data as { type?: string; from?: string } | null;
+      if (!msg || msg.from === printerSessionId) return;
+      if (msg.type === "who-is-printer" && readyRef.current) {
+        channel.postMessage({ type: "printer-holder", from: printerSessionId });
+      } else if (msg.type === "printer-claimed" && readyRef.current) {
+        setReady(false);
+        setBusyConflict(true);
+        setError("Quyền máy chủ vừa được chuyển sang một tab khác.");
+      }
+    };
+    return () => {
+      tabChannelRef.current = null;
+      channel.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    const releaseOnLeave = () => {
+      if (!readyRef.current || typeof navigator.sendBeacon !== "function") return;
+      navigator.sendBeacon(
+        "/api/printer/release",
+        new Blob([JSON.stringify({ session_id: printerSessionId })], { type: "application/json" }),
+      );
+    };
+    window.addEventListener("pagehide", releaseOnLeave);
+    return () => window.removeEventListener("pagehide", releaseOnLeave);
+  }, []);
+
+  useEffect(() => {
     let active = true;
     if (!registration.current) {
-      registration.current = apiRequest<{ data: { code: string } }>("/api/printer/register", {
-        method: "POST",
-        body: JSON.stringify({ session_id: printerSessionId }),
-      });
+      registration.current = (async () => {
+        if (typeof BroadcastChannel !== "undefined") {
+          const hasPeer = await new Promise<boolean>((resolve) => {
+            const probe = new BroadcastChannel("etp:printer-tab");
+            let settled = false;
+            const done = (result: boolean) => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timer);
+              probe.close();
+              resolve(result);
+            };
+            const timer = window.setTimeout(() => done(false), 60);
+            probe.onmessage = (event) => {
+              const msg = event.data as { type?: string; from?: string } | null;
+              if (msg?.type === "printer-holder" && msg.from !== printerSessionId) {
+                done(true);
+              }
+            };
+            probe.postMessage({ type: "who-is-printer", from: printerSessionId });
+          });
+          if (hasPeer) return null;
+        }
+        return apiRequest<{ data: { code: string } }>("/api/printer/register", {
+          method: "POST",
+          body: JSON.stringify({ session_id: printerSessionId, force: true }),
+        });
+      })();
     }
     void registration.current
       .then((res) => {
-        if (active) {
-          setHostCode(res.data.code);
-          setBusyConflict(false);
-          setReady(true);
+        if (!active) return;
+        if (!res) {
+          setBusyConflict(true);
+          setError("Máy chủ này đang mở ở một tab khác.");
+          return;
         }
+        setHostCode(res.data.code);
+        setBusyConflict(false);
+        setReady(true);
+        tabChannelRef.current?.postMessage({ type: "printer-claimed", from: printerSessionId });
       })
       .catch((cause: { code?: string }) => {
         if (active) {
@@ -377,12 +442,21 @@ export function Printer({
       setHostCode(res.data.code);
       setBusyConflict(false);
       setReady(true);
+      tabChannelRef.current?.postMessage({ type: "printer-claimed", from: printerSessionId });
     } catch (cause) {
       setBusyConflict((cause as { code?: string })?.code === "PRINTER_BUSY");
       setError(errorMessage(cause));
     } finally {
       setPending(false);
     }
+  }
+
+  async function handleChangeRole() {
+    if (readyRef.current) {
+      readyRef.current = false;
+      await apiRequest("/api/printer/release", { method: "POST" }).catch(() => undefined);
+    }
+    onChangeDevice();
   }
 
   async function rotateCode() {
@@ -481,7 +555,7 @@ export function Printer({
             <span className="connection-dot" aria-hidden="true" />
             {ready ? (wsConnected ? "Realtime trực tuyến" : "Đang hoạt động") : "Chưa hoạt động"}
           </span>
-          <button type="button" className="button button-small button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
+          <button type="button" className="button button-small button-subtle" onClick={() => void handleChangeRole()}>Đổi vai trò</button>
         </div>
       </header>
 
@@ -517,7 +591,7 @@ export function Printer({
           <button type="button" className={`button ${busyConflict ? "button-outline" : "button-primary"}`} disabled={pending} onClick={() => void activate(false)}>
             {pending ? "Đang kết nối…" : "Thử lại kết nối"}
           </button>
-          <button type="button" className="button button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
+          <button type="button" className="button button-subtle" onClick={() => void handleChangeRole()}>Đổi vai trò</button>
         </section>
       )}
 

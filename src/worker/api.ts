@@ -9,6 +9,7 @@ import {
   printerJobFile,
   printerQueue,
   registerPrinter,
+  releasePrinter,
   rotateHostCode,
   syncPrinter,
   updatePrinterJobStatus,
@@ -83,6 +84,9 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
   }
   if (url.pathname === "/api/printer/register" && request.method === "POST") {
     return registerPrinter(request, env, undefined, ctx);
+  }
+  if (url.pathname === "/api/printer/release" && request.method === "POST") {
+    return releasePrinter(request, env, undefined, ctx);
   }
   if (url.pathname === "/api/printer/rotate-code" && request.method === "POST") {
     return rotateHostCode(request, env);
