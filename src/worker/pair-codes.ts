@@ -45,3 +45,25 @@ export function constantTimeHexEqual(left: string, right: string): boolean {
 export function validPairSecret(secret: string | undefined): secret is string {
   return typeof secret === "string" && [...secret].length >= 32;
 }
+
+/** Generate and persist a new 6-char host code when guard matches (retries only on unique collision). */
+export async function updateRotatingHostCode(
+  db: D1Database,
+  hostId: string,
+  guard: { kind: "token"; tokenHash: string } | { kind: "code"; expectedCode: string },
+): Promise<string | null> {
+  const sql = guard.kind === "token"
+    ? "UPDATE printer_hosts SET code = ? WHERE id = ? AND token_hash = ? RETURNING code"
+    : "UPDATE printer_hosts SET code = ? WHERE id = ? AND code = ? RETURNING code";
+  const guardValue = guard.kind === "token" ? guard.tokenHash : guard.expectedCode;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const code = generatePairCode();
+    try {
+      const updated = await db.prepare(sql).bind(code, hostId, guardValue).first<{ code: string }>();
+      return updated?.code ?? null;
+    } catch {
+      // Retry on 6-character code uniqueness collision.
+    }
+  }
+  return null;
+}

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 
 export interface HubSocketEvent {
-  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "senders:count";
+  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "host:code-rotated" | "senders:count";
   jobId?: string;
   status?: string;
   active?: boolean;
   hostName?: string;
+  code?: string;
+  idleRotateAt?: number | null;
+  reason?: string;
   count?: number;
 }
 

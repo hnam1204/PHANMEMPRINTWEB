@@ -69,7 +69,12 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
       const auth = await authenticatePrinterHost(request, env);
       if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
       const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(auth.hostId));
-      return stub.fetch(new Request("https://hub.internal/?role=printer", { headers: request.headers, method: "GET" }));
+      return stub.fetch(
+        new Request(
+          `https://hub.internal/?role=printer&hostId=${encodeURIComponent(auth.hostId)}&code=${encodeURIComponent(auth.code)}`,
+          { headers: request.headers, method: "GET" },
+        ),
+      );
     }
     const device = await authenticateDevice(request, env);
     if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);

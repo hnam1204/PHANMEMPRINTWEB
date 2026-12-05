@@ -4,9 +4,9 @@ import { cookieValue, hashToken, newId, newOpaqueToken, sessionCookie } from "./
 import { parseUserAgent } from "./ua";
 import { authenticateDevice, isSupportedPrinter } from "./devices";
 import { findJob, deleteJobFile, publicJob, buildJobFileResponse, purgeExpiredJob } from "./jobs";
-import { generatePairCode } from "./pair-codes";
+import { generatePairCode, updateRotatingHostCode } from "./pair-codes";
 import { transitionJob } from "./state";
-import { PRINTER_LEASE_SECONDS, type Env, type JobRow, type PrinterHostRow } from "./types";
+import { HOST_IDLE_ROTATE_SECONDS, PRINTER_LEASE_SECONDS, type Env, type JobRow, type PrinterHostRow } from "./types";
 
 const SESSION_ID_PATTERN = /^[a-f0-9]{32,64}$/i;
 
@@ -96,11 +96,19 @@ export async function registerPrinter(
     return errorResponse("INTERNAL_ERROR", "Không thể khởi tạo mã máy chủ.", 500);
   }
 
+  const idleRotateAt = now + HOST_IDLE_ROTATE_SECONDS;
   notifyHub(env, host.id, {
     target: "senders",
     event: { type: "host:status", active: true, hostName: host.host_name },
+    idleWatch: { hostId: host.id, expectedCode: host.code, rotateAt: idleRotateAt },
   }, ctx);
-  const response = jsonResponse({ hostId: host.id, code: host.code, label: host.host_name, leaseExpiresAt }, 201);
+  const response = jsonResponse({
+    hostId: host.id,
+    code: host.code,
+    label: host.host_name,
+    leaseExpiresAt,
+    idleRotateAt,
+  }, 201);
   response.headers.append("Set-Cookie", sessionCookie("printer_session", token, request, PRINTER_LEASE_SECONDS));
   return response;
 }
@@ -147,23 +155,16 @@ export async function rotateHostCode(
 ): Promise<Response> {
   const auth = await authenticatePrinterHost(request, env, now);
   if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const code = generatePairCode();
-    try {
-      const updated = await env.DB.prepare(
-        "UPDATE printer_hosts SET code = ? WHERE id = ? AND token_hash = ? RETURNING code",
-      ).bind(code, auth.hostId, auth.tokenHash).first<{ code: string }>();
-      if (updated) {
-        notifyHub(env, auth.hostId, {
-          target: "senders",
-          event: { type: "host:status", active: false, hostName: auth.holderHost },
-          disconnectSenders: true,
-        }, ctx);
-        return jsonResponse({ code: updated.code });
-      }
-    } catch {
-      // Retry on code collision.
-    }
+  const newCode = await updateRotatingHostCode(env.DB, auth.hostId, { kind: "token", tokenHash: auth.tokenHash });
+  if (newCode) {
+    const idleRotateAt = now + HOST_IDLE_ROTATE_SECONDS;
+    notifyHub(env, auth.hostId, {
+      target: "senders",
+      event: { type: "host:status", active: false, hostName: auth.holderHost },
+      disconnectSenders: true,
+      idleWatch: { hostId: auth.hostId, expectedCode: newCode, rotateAt: idleRotateAt },
+    }, ctx);
+    return jsonResponse({ code: newCode, idleRotateAt });
   }
   return errorResponse("INTERNAL_ERROR", "Không thể đổi mã máy chủ.", 500);
 }
@@ -213,6 +214,7 @@ export async function releasePrinter(
       notifyHub(env, host.id, {
         target: "senders",
         event: { type: "host:status", active: false, hostName: host.host_name },
+        clearIdleWatch: true,
       }, ctx);
     }
   }
@@ -240,16 +242,22 @@ export async function claimNextJob(
   return jsonResponse({ job: result.kind === "ok" ? publicJob(result.job) : null });
 }
 
-async function getConnectedSenderCount(env: Env, hostId: string): Promise<number> {
-  if (!env.PRINT_HUB) return 0;
+async function getHubSenderState(
+  env: Env,
+  hostId: string,
+): Promise<{ count: number; idleRotateAt: number | null }> {
+  if (!env.PRINT_HUB) return { count: 0, idleRotateAt: null };
   try {
     const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(hostId));
     const response = await stub.fetch("https://hub.internal/senders-count");
-    if (!response.ok) return 0;
-    const body = (await response.json()) as { count?: number };
-    return typeof body.count === "number" && Number.isFinite(body.count) ? Math.max(0, body.count) : 0;
+    if (!response.ok) return { count: 0, idleRotateAt: null };
+    const body = (await response.json()) as { count?: number; idleRotateAt?: number | null };
+    return {
+      count: typeof body.count === "number" && Number.isFinite(body.count) ? Math.max(0, body.count) : 0,
+      idleRotateAt: typeof body.idleRotateAt === "number" && Number.isFinite(body.idleRotateAt) ? body.idleRotateAt : null,
+    };
   } catch {
-    return 0;
+    return { count: 0, idleRotateAt: null };
   }
 }
 
@@ -262,7 +270,7 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx
   }
   const vietnamOffsetSeconds = 7 * 60 * 60;
   const dayStart = Math.floor((now + vietnamOffsetSeconds) / 86_400) * 86_400 - vietnamOffsetSeconds;
-  const [counts, rows, connectedSenders] = await Promise.all([
+  const [counts, rows, hubState] = await Promise.all([
     env.DB.prepare(
       `SELECT
         SUM(CASE WHEN status = 'QUEUED' THEN 1 ELSE 0 END) AS queued,
@@ -274,7 +282,7 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx
     env.DB.prepare(
       "SELECT * FROM print_jobs WHERE host_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 50",
     ).bind(auth.hostId, now).all<JobRow>(),
-    getConnectedSenderCount(env, auth.hostId),
+    getHubSenderState(env, auth.hostId),
   ]);
   return {
     code: auth.code,
@@ -283,7 +291,8 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx
     queued: counts?.queued ?? 0,
     attention: counts?.attention ?? 0,
     completedToday: counts?.completedToday ?? 0,
-    connectedSenders,
+    connectedSenders: hubState.count,
+    idleRotateAt: hubState.idleRotateAt,
     jobs: rows.results.map(publicJob),
   };
 }

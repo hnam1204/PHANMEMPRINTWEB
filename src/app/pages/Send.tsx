@@ -102,7 +102,7 @@ export function Send({
   }, [normalizedCode]);
 
   const wsConnected = useHubSocket(
-    normalizedCode.length === 6 ? `/api/ws?role=sender&code=${encodeURIComponent(normalizedCode)}` : null,
+    normalizedCode.length === 6 && printerReady ? `/api/ws?role=sender&code=${encodeURIComponent(normalizedCode)}` : null,
     useCallback((event) => {
       if (event.type === "job:updated" && event.jobId && event.status) {
         let found = false;

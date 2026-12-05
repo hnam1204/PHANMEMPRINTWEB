@@ -1,8 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
-import { applyD1Migrations } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { testMigrations } from "../../.tmp/test-migrations";
 import { resetAccessCertificateCacheForTests } from "./access";
+import type { PrintHub } from "./hub";
 
 const worker = exports.default as {
   fetch(request: Request, bindings: typeof env, context?: ExecutionContext): Promise<Response>;
@@ -714,5 +715,57 @@ describe("API trust boundaries", () => {
 
     const me = await callApi("/api/me", { headers: { Cookie: cookie } });
     expect((await me.json()).data.device.label).toBe("DESKTOP-QUAY1");
+  });
+
+  it("auto-rotates the 6-char host code after 10 minutes with zero connected senders", async () => {
+    const hostCookie = await senderSession();
+    const senderCookie = await senderSession();
+    const regCtx = createExecutionContext();
+    const regRes = await worker.fetch(new Request("https://127.0.0.1/api/printer/register", {
+      method: "POST",
+      headers: {
+        Origin: "https://127.0.0.1",
+        "Content-Type": "application/json",
+        Cookie: hostCookie,
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+      },
+      body: JSON.stringify({ session_id: "b".repeat(32) }),
+    }), env, regCtx);
+    await waitOnExecutionContext(regCtx);
+    expect(regRes.status).toBe(201);
+    const { hostId, code: originalCode, idleRotateAt } = (await regRes.json()).data as {
+      hostId: string;
+      code: string;
+      idleRotateAt: number;
+    };
+    expect(idleRotateAt).toBeGreaterThan(0);
+
+    await env.DB.prepare("UPDATE printer_hosts SET lease_expires_at = ? WHERE id = ?")
+      .bind(idleRotateAt + 1200, hostId)
+      .run();
+
+    const hub = env.PRINT_HUB!.get(env.PRINT_HUB!.idFromName(hostId));
+    const beforeDeadline = await runInDurableObject(hub, (instance) => (instance as unknown as PrintHub).processIdleRotation(idleRotateAt - 10));
+    expect(beforeDeadline).toBeNull();
+
+    const rotatedCode = await runInDurableObject(hub, (instance) => (instance as unknown as PrintHub).processIdleRotation(idleRotateAt + 1));
+    expect(rotatedCode).toBeTruthy();
+    expect(rotatedCode).not.toBe(originalCode);
+
+    const oldStatus = await (await callApi(`/api/status?code=${originalCode}`)).json();
+    expect(oldStatus.data.active).toBe(false);
+    expect(oldStatus.data.code).toBeNull();
+
+    const newStatus = await (await callApi(`/api/status?code=${rotatedCode}`)).json();
+    expect(newStatus.data.active).toBe(true);
+    expect(newStatus.data.code).toBe(rotatedCode);
+
+    const jobId = await createJob(senderCookie, rotatedCode!);
+    expect(jobId).toBeTruthy();
+    await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?")
+      .bind(idleRotateAt + 1000, jobId)
+      .run();
+    const deferredWithActiveJob = await runInDurableObject(hub, (instance) => (instance as unknown as PrintHub).processIdleRotation(idleRotateAt + 700));
+    expect(deferredWithActiveJob).toBeNull();
   });
 });

@@ -88,6 +88,7 @@ export interface DevicePrincipal {
 }
 
 export const JOB_TTL_SECONDS = 5 * 60;
+export const HOST_IDLE_ROTATE_SECONDS = 10 * 60;
 export const MAX_TOTAL_DEVICES = 10;
 export const MAX_ACTIVE_HOSTS = 1;
 export const MAX_CONNECTED_SENDERS = MAX_TOTAL_DEVICES - MAX_ACTIVE_HOSTS;

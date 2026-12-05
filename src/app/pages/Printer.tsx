@@ -8,7 +8,7 @@ import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 import { copyText, printerSessionId, randomId } from "../device";
 import { useHubSocket } from "../realtime";
-import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, type Job, type PrintSettings } from "../types";
+import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, remainingLabel, type Job, type PrintSettings } from "../types";
 
 interface PrinterSyncResponse {
   code: string;
@@ -18,6 +18,7 @@ interface PrinterSyncResponse {
   attention: number;
   completedToday: number;
   connectedSenders: number;
+  idleRotateAt?: number | null;
   jobs: Job[];
   claimedJob: Job | null;
 }
@@ -65,6 +66,8 @@ export function Printer({
 }) {
   const [ready, setReady] = useState(false);
   const [hostCode, setHostCode] = useState("");
+  const [idleRotateAt, setIdleRotateAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState(() => Math.floor(Date.now() / 1000));
   const [overview, setOverview] = useState<PrinterSyncResponse | null>(null);
   const [connectedSenders, setConnectedSenders] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -93,9 +96,11 @@ export function Printer({
   const pendingSync = useRef(false);
   const autoPrintedJobId = useRef<string | null>(null);
   const printingJobRef = useRef<Job | null>(null);
-  const registration = useRef<Promise<{ data: { code: string } } | null> | null>(null);
+  const registration = useRef<Promise<{ data: { code: string; idleRotateAt?: number | null } } | null> | null>(null);
   const readyRef = useRef(false);
+  const hostCodeRef = useRef("");
   readyRef.current = ready;
+  hostCodeRef.current = hostCode;
   const tabChannelRef = useRef<BroadcastChannel | null>(null);
 
   const syncQueue = useCallback(async () => {
@@ -111,8 +116,14 @@ export function Printer({
         const data = response.data;
         setOverview(data);
         if (typeof data.connectedSenders === "number") setConnectedSenders(data.connectedSenders);
+        if (data.idleRotateAt !== undefined) setIdleRotateAt(data.idleRotateAt ?? null);
         setLastSyncedAt(Math.floor(Date.now() / 1000));
-        if (data.code) setHostCode(data.code);
+        if (data.code) {
+          if (hostCodeRef.current && hostCodeRef.current !== data.code) {
+            setMessage("Chưa có máy con kết nối sau 10 phút — đã tự đổi sang mã mới để bảo mật.");
+          }
+          setHostCode(data.code);
+        }
         setReady(true);
         setBusyConflict(false);
         setError("");
@@ -140,6 +151,15 @@ export function Printer({
         void syncQueue();
       } else if (event.type === "senders:count" && typeof event.count === "number") {
         setConnectedSenders(event.count);
+        if (event.idleRotateAt !== undefined) {
+          setIdleRotateAt(event.count > 0 ? null : event.idleRotateAt ?? null);
+        }
+      } else if (event.type === "host:code-rotated" && event.code) {
+        setHostCode(event.code);
+        setConnectedSenders(0);
+        setIdleRotateAt(event.idleRotateAt ?? Math.floor(Date.now() / 1000) + 600);
+        setMessage("Chưa có máy con kết nối sau 10 phút — đã tự đổi sang mã mới để bảo mật.");
+        void syncQueue();
       } else if (event.type === "job:purged" && event.jobId) {
         const purgedId = event.jobId;
         if (printingJobRef.current?.id === purgedId) {
@@ -165,6 +185,7 @@ export function Printer({
 
   useEffect(() => {
     return subscribeSecondTick((now) => {
+      setNowTick(now);
       if (printingJobRef.current && printingJobRef.current.expiresAt <= now) {
         printingJobRef.current = null;
       }
@@ -243,7 +264,7 @@ export function Printer({
           });
           if (hasPeer) return null;
         }
-        return apiRequest<{ data: { code: string } }>("/api/printer/register", {
+        return apiRequest<{ data: { code: string; idleRotateAt?: number | null } }>("/api/printer/register", {
           method: "POST",
           body: JSON.stringify({ session_id: printerSessionId, force: true }),
         });
@@ -258,6 +279,7 @@ export function Printer({
           return;
         }
         setHostCode(res.data.code);
+        if (res.data.idleRotateAt !== undefined) setIdleRotateAt(res.data.idleRotateAt ?? null);
         setBusyConflict(false);
         setReady(true);
         tabChannelRef.current?.postMessage({ type: "printer-claimed", from: printerSessionId });
@@ -283,11 +305,17 @@ export function Printer({
     const intervalMs = wsConnected ? 25_000 : 1500;
     const poller = window.setInterval(() => void syncQueue(), intervalMs);
     const heartbeat = window.setInterval(() => {
-      void apiRequest("/api/printer/heartbeat", { method: "POST" }).catch((cause) => {
-        setReady(false);
-        setError(errorMessage(cause));
-        void onRefreshDevice().catch(() => undefined);
-      });
+      void apiRequest<{ data?: { code?: string } }>("/api/printer/heartbeat", { method: "POST" })
+        .then((hb) => {
+          if (hb.data?.code && hostCodeRef.current && hb.data.code !== hostCodeRef.current) {
+            void syncQueue();
+          }
+        })
+        .catch((cause) => {
+          setReady(false);
+          setError(errorMessage(cause));
+          void onRefreshDevice().catch(() => undefined);
+        });
     }, 20_000);
     return () => { window.clearInterval(poller); window.clearInterval(heartbeat); };
   }, [ready, wsConnected, syncQueue, onRefreshDevice]);
@@ -441,11 +469,12 @@ export function Printer({
     setPending(true);
     setError("");
     try {
-      const res = await apiRequest<{ data: { code: string } }>("/api/printer/register", {
+      const res = await apiRequest<{ data: { code: string; idleRotateAt?: number | null } }>("/api/printer/register", {
         method: "POST",
         body: JSON.stringify({ session_id: printerSessionId, ...(force ? { force: true } : {}) }),
       });
       setHostCode(res.data.code);
+      if (res.data.idleRotateAt !== undefined) setIdleRotateAt(res.data.idleRotateAt ?? null);
       setBusyConflict(false);
       setReady(true);
       tabChannelRef.current?.postMessage({ type: "printer-claimed", from: printerSessionId });
@@ -470,9 +499,10 @@ export function Printer({
     setError("");
     setMessage("");
     try {
-      const res = await apiRequest<{ data: { code: string } }>("/api/printer/rotate-code", { method: "POST" });
+      const res = await apiRequest<{ data: { code: string; idleRotateAt?: number | null } }>("/api/printer/rotate-code", { method: "POST" });
       setHostCode(res.data.code);
       setConnectedSenders(0);
+      setIdleRotateAt(res.data.idleRotateAt ?? Math.floor(Date.now() / 1000) + 600);
       setMessage("Đã tạo mã máy chủ mới.");
     } catch (cause) {
       setError(errorMessage(cause));
@@ -622,6 +652,13 @@ export function Printer({
               <span className="host-spec-tag">1 máy chủ · 9 máy con · Tự xóa 5 phút</span>
             </div>
             <strong className="host-code-value" aria-label={`Mã máy chủ ${hostCode}`}>{formattedCode}</strong>
+            <p className="host-idle-hint">
+              {connectedSenders > 0
+                ? `Đang có ${connectedSenders} máy con kết nối · Giữ nguyên mã hiện tại.`
+                : idleRotateAt !== null && idleRotateAt > nowTick
+                  ? `Chưa có máy con kết nối · Tự đổi mã sau ${remainingLabel(idleRotateAt)}.`
+                  : "Chưa có máy con kết nối · Tự đổi mã sau 10 phút chờ trống."}
+            </p>
           </div>
           <div className="host-code-actions">
             <button type="button" className={`button button-small ${directOpen ? "button-primary" : "button-outline"}`} onClick={() => setDirectOpen((prev) => !prev)}>

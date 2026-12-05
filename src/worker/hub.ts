@@ -1,14 +1,18 @@
 import { DurableObject } from "cloudflare:workers";
 import { getFileStorage } from "./file-storage";
+import { updateRotatingHostCode } from "./pair-codes";
 import { connectPostgres } from "./postgres";
-import { MAX_CONNECTED_SENDERS, type Env } from "./types";
+import { HOST_IDLE_ROTATE_SECONDS, MAX_CONNECTED_SENDERS, type Env, type PrinterHostRow } from "./types";
 
 export interface HubEvent {
-  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "senders:count";
+  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "host:code-rotated" | "senders:count";
   jobId?: string;
   status?: string;
   active?: boolean;
   hostName?: string;
+  code?: string;
+  idleRotateAt?: number | null;
+  reason?: string;
   count?: number;
 }
 
@@ -20,13 +24,29 @@ export interface PurgeTask {
   hostId: string;
 }
 
+export interface IdleWatchTask {
+  hostId: string;
+  expectedCode: string;
+  rotateAt: number;
+}
+
+interface IdleHostState {
+  hostId: string;
+  expectedCode: string;
+}
+
 interface HubNotifyPayload {
   target: "printer" | "device" | "senders" | "all";
   deviceId?: string;
   event: HubEvent;
   schedulePurge?: PurgeTask;
+  idleWatch?: IdleWatchTask;
+  clearIdleWatch?: boolean;
   disconnectSenders?: boolean;
 }
+
+const IDLE_HOST_KEY = "idle:host";
+const IDLE_ROTATE_KEY = "idle:rotate";
 
 export class PrintHub extends DurableObject<Env> {
   private countSenderDevices(exclude?: WebSocket): number {
@@ -45,11 +65,77 @@ export class PrintHub extends DurableObject<Env> {
     return uniqueDevices.size + anonymousSockets;
   }
 
-  private pushSenderCount(exclude?: WebSocket): void {
+  private async openAlarmDatabase(): Promise<{
+    db?: D1Database;
+    pgDb?: Awaited<ReturnType<typeof connectPostgres>>;
+  }> {
+    if (this.env.ENVIRONMENT === "development" && this.env.D1_TEST_MODE === "true") {
+      return { db: this.env.DB };
+    }
+    const connectionString = this.env.ENVIRONMENT === "development"
+      ? this.env.DATABASE_URL ?? this.env.HYPERDRIVE?.connectionString
+      : this.env.HYPERDRIVE?.connectionString;
+    if (!connectionString) return {};
+    const pgDb = await connectPostgres(connectionString).catch(() => undefined);
+    return { db: pgDb, pgDb };
+  }
+
+  private async scheduleNextAlarm(): Promise<void> {
+    const [purgeEntries, idleRotate] = await Promise.all([
+      this.ctx.storage.list<PurgeTask>({ prefix: "purge:" }),
+      this.ctx.storage.get<IdleWatchTask>(IDLE_ROTATE_KEY),
+    ]);
+    let nextAt: number | null = null;
+    for (const [, task] of purgeEntries) {
+      if (nextAt === null || task.expiresAt < nextAt) nextAt = task.expiresAt;
+    }
+    if (idleRotate && (nextAt === null || idleRotate.rotateAt < nextAt)) {
+      nextAt = idleRotate.rotateAt;
+    }
+    if (nextAt !== null) {
+      await this.ctx.storage.setAlarm(nextAt * 1000);
+    } else {
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
+  private async getIdleRotateAt(): Promise<number | null> {
+    if (this.countSenderDevices() > 0) return null;
+    const task = await this.ctx.storage.get<IdleWatchTask>(IDLE_ROTATE_KEY);
+    return task?.rotateAt ?? null;
+  }
+
+  private async pushSenderCount(exclude?: WebSocket, overrideIdleRotateAt?: number | null): Promise<void> {
+    const count = this.countSenderDevices(exclude);
+    const idleRotateAt = overrideIdleRotateAt !== undefined
+      ? overrideIdleRotateAt
+      : count > 0
+        ? null
+        : (await this.ctx.storage.get<IdleWatchTask>(IDLE_ROTATE_KEY))?.rotateAt ?? null;
     this.broadcast("printer", undefined, {
       type: "senders:count",
-      count: this.countSenderDevices(exclude),
+      count,
+      idleRotateAt,
     });
+  }
+
+  private async handleSenderDisconnect(ws: WebSocket): Promise<void> {
+    const remaining = this.countSenderDevices(ws);
+    let idleRotateAt: number | null = null;
+    if (remaining === 0) {
+      const host = await this.ctx.storage.get<IdleHostState>(IDLE_HOST_KEY);
+      if (host) {
+        const rotateAt = Math.floor(Date.now() / 1000) + HOST_IDLE_ROTATE_SECONDS;
+        await this.ctx.storage.put<IdleWatchTask>(IDLE_ROTATE_KEY, {
+          hostId: host.hostId,
+          expectedCode: host.expectedCode,
+          rotateAt,
+        });
+        idleRotateAt = rotateAt;
+        await this.scheduleNextAlarm();
+      }
+    }
+    await this.pushSenderCount(ws, idleRotateAt);
   }
 
   private broadcast(target: HubNotifyPayload["target"], deviceId: string | undefined, event: HubEvent): void {
@@ -97,19 +183,41 @@ export class PrintHub extends DurableObject<Env> {
       const server = pair[1];
       this.ctx.acceptWebSocket(server, tags);
       if (role === "printer") {
+        const hostId = url.searchParams.get("hostId") ?? "";
+        const hostCode = url.searchParams.get("code") ?? "";
+        if (hostId && hostCode) {
+          await this.ctx.storage.put<IdleHostState>(IDLE_HOST_KEY, { hostId, expectedCode: hostCode });
+          if (this.countSenderDevices() === 0) {
+            const existing = await this.ctx.storage.get<IdleWatchTask>(IDLE_ROTATE_KEY);
+            if (!existing || existing.hostId !== hostId || existing.expectedCode !== hostCode) {
+              await this.ctx.storage.put<IdleWatchTask>(IDLE_ROTATE_KEY, {
+                hostId,
+                expectedCode: hostCode,
+                rotateAt: Math.floor(Date.now() / 1000) + HOST_IDLE_ROTATE_SECONDS,
+              });
+              await this.scheduleNextAlarm();
+            }
+          }
+        }
         try {
-          server.send(JSON.stringify({ type: "senders:count", count: this.countSenderDevices() } satisfies HubEvent));
+          const count = this.countSenderDevices();
+          const idleRotateAt = await this.getIdleRotateAt();
+          server.send(JSON.stringify({ type: "senders:count", count, idleRotateAt } satisfies HubEvent));
         } catch {
           // Ignore send failure on newly opened socket.
         }
       } else {
-        this.pushSenderCount();
+        await this.ctx.storage.delete(IDLE_ROTATE_KEY);
+        await this.scheduleNextAlarm();
+        await this.pushSenderCount(undefined, null);
       }
       return new Response(null, { status: 101, webSocket: client });
     }
 
     if (request.method === "GET" && url.pathname === "/senders-count") {
-      return new Response(JSON.stringify({ count: this.countSenderDevices() }), {
+      const count = this.countSenderDevices();
+      const idleRotateAt = count > 0 ? null : await this.getIdleRotateAt();
+      return new Response(JSON.stringify({ count, idleRotateAt }), {
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -122,17 +230,41 @@ export class PrintHub extends DurableObject<Env> {
         for (const socket of this.ctx.getWebSockets("role:sender")) {
           try { socket.close(1000, "Host code rotated"); } catch { /* Ignore closed socket. */ }
         }
-        this.broadcast("printer", undefined, { type: "senders:count", count: 0 });
+        this.broadcast("printer", undefined, {
+          type: "senders:count",
+          count: 0,
+          idleRotateAt: payload.idleWatch?.rotateAt ?? null,
+        });
+      }
+
+      if (payload.clearIdleWatch) {
+        await this.ctx.storage.delete([IDLE_HOST_KEY, IDLE_ROTATE_KEY]);
+      } else if (payload.idleWatch) {
+        await this.ctx.storage.put<IdleHostState>(IDLE_HOST_KEY, {
+          hostId: payload.idleWatch.hostId,
+          expectedCode: payload.idleWatch.expectedCode,
+        });
+        if (payload.disconnectSenders || this.countSenderDevices() === 0) {
+          await this.ctx.storage.put<IdleWatchTask>(IDLE_ROTATE_KEY, payload.idleWatch);
+        } else {
+          await this.ctx.storage.delete(IDLE_ROTATE_KEY);
+        }
+      } else if (payload.event.type === "job:queued" && this.countSenderDevices() === 0) {
+        const existing = await this.ctx.storage.get<IdleWatchTask>(IDLE_ROTATE_KEY);
+        if (existing) {
+          await this.ctx.storage.put<IdleWatchTask>(IDLE_ROTATE_KEY, {
+            ...existing,
+            rotateAt: Math.floor(Date.now() / 1000) + HOST_IDLE_ROTATE_SECONDS,
+          });
+        }
       }
 
       if (payload.schedulePurge) {
         const task = payload.schedulePurge;
         await this.ctx.storage.put(`purge:${task.jobId}`, task);
-        const alarmAt = task.expiresAt * 1000;
-        const currentAlarm = await this.ctx.storage.getAlarm();
-        if (!currentAlarm || alarmAt < currentAlarm) {
-          await this.ctx.storage.setAlarm(alarmAt);
-        }
+      }
+      if (payload.clearIdleWatch || payload.idleWatch || payload.schedulePurge || payload.event.type === "job:queued") {
+        await this.scheduleNextAlarm();
       }
       return new Response("ok");
     }
@@ -140,36 +272,93 @@ export class PrintHub extends DurableObject<Env> {
     return new Response("Not found", { status: 404 });
   }
 
+  async processIdleRotation(now = Math.floor(Date.now() / 1000)): Promise<string | null> {
+    const task = await this.ctx.storage.get<IdleWatchTask>(IDLE_ROTATE_KEY);
+    if (!task || task.rotateAt > now) return null;
+
+    if (this.countSenderDevices() > 0) {
+      await this.ctx.storage.delete(IDLE_ROTATE_KEY);
+      return null;
+    }
+
+    const { db, pgDb } = await this.openAlarmDatabase();
+    if (!db) return null;
+
+    try {
+      const host = await db.prepare(
+        "SELECT id, code, lease_expires_at FROM printer_hosts WHERE id = ? LIMIT 1",
+      ).bind(task.hostId).first<Pick<PrinterHostRow, "id" | "code" | "lease_expires_at">>();
+
+      if (!host || host.lease_expires_at <= now) {
+        await this.ctx.storage.delete([IDLE_HOST_KEY, IDLE_ROTATE_KEY]);
+        return null;
+      }
+
+      if (host.code !== task.expectedCode) {
+        const nextRotateAt = now + HOST_IDLE_ROTATE_SECONDS;
+        await this.ctx.storage.put<IdleHostState>(IDLE_HOST_KEY, { hostId: host.id, expectedCode: host.code });
+        await this.ctx.storage.put<IdleWatchTask>(IDLE_ROTATE_KEY, {
+          hostId: host.id,
+          expectedCode: host.code,
+          rotateAt: nextRotateAt,
+        });
+        return null;
+      }
+
+      const activeJob = await db.prepare(
+        "SELECT id FROM print_jobs WHERE host_id = ? AND status IN ('QUEUED', 'CLAIMED', 'PRINTING') AND expires_at > ? LIMIT 1",
+      ).bind(host.id, now).first<{ id: string }>();
+
+      if (activeJob) {
+        const deferredAt = now + HOST_IDLE_ROTATE_SECONDS;
+        await this.ctx.storage.put<IdleWatchTask>(IDLE_ROTATE_KEY, {
+          hostId: host.id,
+          expectedCode: host.code,
+          rotateAt: deferredAt,
+        });
+        this.broadcast("printer", undefined, {
+          type: "senders:count",
+          count: 0,
+          idleRotateAt: deferredAt,
+        });
+        return null;
+      }
+
+      const nextCode = await updateRotatingHostCode(db, host.id, { kind: "code", expectedCode: task.expectedCode });
+      if (!nextCode) return null;
+
+      const nextRotateAt = now + HOST_IDLE_ROTATE_SECONDS;
+      await this.ctx.storage.put<IdleHostState>(IDLE_HOST_KEY, { hostId: host.id, expectedCode: nextCode });
+      await this.ctx.storage.put<IdleWatchTask>(IDLE_ROTATE_KEY, {
+        hostId: host.id,
+        expectedCode: nextCode,
+        rotateAt: nextRotateAt,
+      });
+      this.broadcast("printer", undefined, {
+        type: "host:code-rotated",
+        code: nextCode,
+        idleRotateAt: nextRotateAt,
+        reason: "idle",
+      });
+      return nextCode;
+    } finally {
+      if (pgDb) await pgDb.close().catch(() => undefined);
+    }
+  }
+
   override async alarm(): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
     const entries = await this.ctx.storage.list<PurgeTask>({ prefix: "purge:" });
-    if (entries.size === 0) return;
 
     const due: [string, PurgeTask][] = [];
-    let nextExpiresAt: number | null = null;
     for (const [key, task] of entries) {
       if (task.expiresAt <= now) {
         due.push([key, task]);
-      } else if (nextExpiresAt === null || task.expiresAt < nextExpiresAt) {
-        nextExpiresAt = task.expiresAt;
       }
     }
 
     if (due.length > 0) {
-      let db: D1Database | undefined;
-      let pgDb: Awaited<ReturnType<typeof connectPostgres>> | undefined;
-      if (this.env.ENVIRONMENT === "development" && this.env.D1_TEST_MODE === "true") {
-        db = this.env.DB;
-      } else {
-        const connectionString = this.env.ENVIRONMENT === "development"
-          ? this.env.DATABASE_URL ?? this.env.HYPERDRIVE?.connectionString
-          : this.env.HYPERDRIVE?.connectionString;
-        if (connectionString) {
-          pgDb = await connectPostgres(connectionString).catch(() => undefined);
-          db = pgDb;
-        }
-      }
-
+      const { db, pgDb } = await this.openAlarmDatabase();
       try {
         const storage = (() => {
           try { return getFileStorage(this.env); } catch { return null; }
@@ -193,9 +382,8 @@ export class PrintHub extends DurableObject<Env> {
       await this.ctx.storage.delete(due.map(([key]) => key));
     }
 
-    if (nextExpiresAt !== null) {
-      await this.ctx.storage.setAlarm(nextExpiresAt * 1000);
-    }
+    await this.processIdleRotation(now);
+    await this.scheduleNextAlarm();
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
@@ -204,17 +392,17 @@ export class PrintHub extends DurableObject<Env> {
     }
   }
 
-  override webSocketClose(ws: WebSocket, code: number, reason: string): void {
+  override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     try { ws.close(code, reason); } catch { /* Ignore already closed socket. */ }
     if (this.ctx.getTags(ws).includes("role:sender")) {
-      this.pushSenderCount(ws);
+      await this.handleSenderDisconnect(ws);
     }
   }
 
-  override webSocketError(ws: WebSocket): void {
+  override async webSocketError(ws: WebSocket): Promise<void> {
     try { ws.close(1011, "Socket error"); } catch { /* Ignore already closed socket. */ }
     if (this.ctx.getTags(ws).includes("role:sender")) {
-      this.pushSenderCount(ws);
+      await this.handleSenderDisconnect(ws);
     }
   }
 }

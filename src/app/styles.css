@@ -1096,6 +1096,10 @@ a { color: inherit; text-decoration: none; }
   color: var(--muted);
   font-size: 0.88rem;
 }
+.host-code-main .host-idle-hint {
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
 .host-code-value {
   display: inline-block;
   font: 750 clamp(1.85rem, 4vw, 2.5rem)/1.08 ui-monospace, SFMono-Regular, Menlo, monospace;
