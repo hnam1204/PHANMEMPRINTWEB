@@ -5,28 +5,12 @@ import { FileDrop } from "../components/FileDrop";
 import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { useHubSocket } from "../realtime";
-import { apiRequest, errorMessage, formatBytes, type Job, type JobStatus, type PrintSettings } from "../types";
+import { apiRequest, errorMessage, fileToBase64, formatBytes, type Job, type JobStatus, type PrintSettings } from "../types";
 import { randomId } from "../device";
 
 type JobFilter = "all" | "active" | "done";
 
 const ACTIVE_STATUSES = new Set<JobStatus>(["QUEUED", "CLAIMED", "PRINTING", "UNCERTAIN"]);
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        reject(new Error("Không thể đọc nội dung tệp."));
-        return;
-      }
-      const comma = reader.result.indexOf(",");
-      resolve(comma >= 0 ? reader.result.slice(comma + 1) : reader.result);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("Không thể đọc nội dung tệp."));
-    reader.readAsDataURL(file);
-  });
-}
 
 function normalizeHostInput(value: string): string {
   return value.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6);

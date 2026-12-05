@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscribeSecondTick } from "../components/Countdown";
 import { DeviceNameBadge } from "../components/DeviceNameBadge";
+import { FileDrop } from "../components/FileDrop";
 import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
-import { copyText, printerSessionId } from "../device";
+import { copyText, printerSessionId, randomId } from "../device";
 import { useHubSocket } from "../realtime";
-import { apiRequest, errorMessage, formatPrintSummary, formatTime, type Job } from "../types";
+import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, type Job, type PrintSettings } from "../types";
 
 interface PrinterSyncResponse {
   code: string;
@@ -74,6 +75,14 @@ export function Printer({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [directOpen, setDirectOpen] = useState(false);
+  const [directFile, setDirectFile] = useState<File | null>(null);
+  const [directCopies, setDirectCopies] = useState("1");
+  const [directPaperSize, setDirectPaperSize] = useState<PrintSettings["paperSize"]>("A4");
+  const [directOrientation, setDirectOrientation] = useState<"PORTRAIT" | "LANDSCAPE">("PORTRAIT");
+  const [directColorMode, setDirectColorMode] = useState<"MONO" | "COLOR">("COLOR");
+  const [directDuplex, setDirectDuplex] = useState<PrintSettings["duplex"]>("one-sided");
+  const [directSending, setDirectSending] = useState(false);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const pollLock = useRef(false);
   const pendingSync = useRef(false);
@@ -499,6 +508,51 @@ export function Printer({
     }
   }
 
+  async function submitDirectPrint(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (directSending || !hostCode || !directFile) return;
+    setDirectSending(true);
+    setError("");
+    setMessage("");
+    try {
+      if (directFile.size > 20 * 1024 * 1024) throw new Error("Tệp vượt quá giới hạn 20 MB.");
+      const base64 = await fileToBase64(directFile);
+      const printSettings: PrintSettings = {
+        paperSize: directPaperSize,
+        pageRange: "all",
+        pageRangeText: "",
+        pagesPerSheet: 1,
+        margin: "default",
+        marginMm: 10,
+        scaleMode: "default",
+        scalePercent: 100,
+        duplex: directDuplex,
+      };
+      await apiRequest("/api/jobs", {
+        method: "POST",
+        headers: { "Idempotency-Key": randomId() },
+        body: JSON.stringify({
+          hostCode,
+          fileName: directFile.name,
+          fileBase64: base64,
+          copies: directCopies,
+          paperSize: directPaperSize,
+          orientation: directOrientation,
+          colorMode: directColorMode,
+          printSettings,
+        }),
+      });
+      setDirectFile(null);
+      setDirectOpen(false);
+      setMessage(`Đã đưa "${directFile.name}" vào hàng in trên máy chủ.`);
+      await syncQueue();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setDirectSending(false);
+    }
+  }
+
   const allJobs = overview?.jobs ?? [];
   const activeJobs = allJobs.filter((job) => !TERMINAL_STATUSES.has(job.status));
   const listedJobs = jobFilter === "active" ? activeJobs : allJobs;
@@ -547,11 +601,75 @@ export function Printer({
             <p>Máy con mở trang gửi và nhập mã này để đẩy lệnh trực tiếp vào máy in. Dữ liệu tự xóa sau 20 phút.</p>
           </div>
           <div className="host-code-actions">
+            <button type="button" className={`button ${directOpen ? "button-primary" : "button-outline"}`} onClick={() => setDirectOpen((prev) => !prev)}>
+              {directOpen ? "Đóng in trực tiếp" : "+ In file trên máy này"}
+            </button>
             <button type="button" className="button button-primary" disabled={pending} onClick={() => void copyValue(hostCode, "Đã sao chép mã máy chủ.")}>Sao chép mã</button>
             <button type="button" className="button button-outline" disabled={pending} onClick={() => void copyValue(senderLink, "Đã sao chép liên kết cho máy con.")}>Sao chép link máy con</button>
             <button type="button" className="button button-subtle" disabled={pending} onClick={() => void rotateCode()}>Đổi mã mới</button>
           </div>
         </section>
+      )}
+
+      {ready && hostCode && directOpen && (
+        <form className="panel direct-print-panel" onSubmit={(e) => void submitDirectPrint(e)}>
+          <div className="panel-heading">
+            <div>
+              <h2>In trực tiếp trên máy chủ</h2>
+              <p className="direct-print-sub">Chọn file PDF, JPG hoặc PNG trên máy này để đưa thẳng vào hàng đợi in.</p>
+            </div>
+            <button type="button" className="button button-small button-subtle" disabled={directSending} onClick={() => setDirectOpen(false)}>Đóng</button>
+          </div>
+          <div className="direct-print-grid">
+            <FileDrop file={directFile} onFileChange={setDirectFile} />
+            <div className="direct-print-options">
+              <div className="ctrlp-row">
+                <label htmlFor="direct-copies">Số bản</label>
+                <input id="direct-copies" type="number" min="1" max="99" required value={directCopies} onChange={(e) => setDirectCopies(e.currentTarget.value)} />
+              </div>
+              <div className="ctrlp-row">
+                <label htmlFor="direct-paper">Khổ giấy</label>
+                <select id="direct-paper" value={directPaperSize} onChange={(e) => setDirectPaperSize(e.currentTarget.value as PrintSettings["paperSize"])}>
+                  <option value="A4">A4</option>
+                  <option value="A3">A3</option>
+                  <option value="A5">A5</option>
+                  <option value="Letter">Letter</option>
+                  <option value="Legal">Legal</option>
+                </select>
+              </div>
+              <div className="ctrlp-row">
+                <label htmlFor="direct-orientation">Bố cục</label>
+                <select id="direct-orientation" value={directOrientation} onChange={(e) => setDirectOrientation(e.currentTarget.value as "PORTRAIT" | "LANDSCAPE")}>
+                  <option value="PORTRAIT">Khổ dọc</option>
+                  <option value="LANDSCAPE">Khổ ngang</option>
+                </select>
+              </div>
+              <div className="ctrlp-row">
+                <label htmlFor="direct-color">Màu</label>
+                <select id="direct-color" value={directColorMode} onChange={(e) => setDirectColorMode(e.currentTarget.value as "MONO" | "COLOR")}>
+                  <option value="COLOR">Màu</option>
+                  <option value="MONO">Đen trắng</option>
+                </select>
+              </div>
+              <div className="ctrlp-row">
+                <label htmlFor="direct-duplex">Hai mặt</label>
+                <select id="direct-duplex" value={directDuplex} onChange={(e) => setDirectDuplex(e.currentTarget.value as PrintSettings["duplex"])}>
+                  <option value="one-sided">Một mặt</option>
+                  <option value="long-edge">Lật cạnh dài</option>
+                  <option value="short-edge">Lật cạnh ngắn</option>
+                </select>
+              </div>
+              <div className="ctrlp-footer-actions">
+                <button type="submit" className="button button-primary" disabled={directSending || !directFile}>
+                  {directSending ? "Đang gửi…" : "Gửi & In ngay"}
+                </button>
+                <button type="button" className="button button-outline" disabled={directSending || !directFile} onClick={() => setDirectFile(null)}>
+                  Xóa tệp
+                </button>
+              </div>
+            </div>
+          </div>
+        </form>
       )}
 
       {!ready && (
