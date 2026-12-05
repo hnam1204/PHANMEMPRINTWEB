@@ -130,4 +130,26 @@ describe("device lifecycle integration", () => {
       expect(output).not.toContain(value); expect(output).not.toContain(d.cookie.split("=")[1]); expect(output).not.toMatch(/token_hash|code_hash/);
     } finally { logs.forEach(spy => spy.mockRestore()); }
   });
+  it("opens device pairing management when Access secrets are unconfigured", async () => {
+    const openEnv = { ...env, ADMIN_EMAILS: "", CF_ACCESS_TEAM_DOMAIN: "", CF_ACCESS_AUD: "" };
+    const init = await worker.fetch(new Request("https://production.test/api/device/init", {
+      method: "POST",
+      headers: { Origin: "https://production.test", "Content-Type": "application/json" },
+      body: JSON.stringify({ touch_points: 0 }),
+    }), openEnv);
+    expect(init.status).toBe(201);
+    const cookie = init.headers.get("Set-Cookie")!.split(";")[0];
+
+    const me = await worker.fetch(new Request("https://production.test/api/me", { headers: { Cookie: cookie } }), openEnv);
+    expect(me.status).toBe(200);
+    expect((await me.json()).data.isAdmin).toBe(true);
+
+    const created = await worker.fetch(new Request("https://production.test/api/admin/pair-codes", {
+      method: "POST",
+      headers: { Origin: "https://production.test", "Content-Type": "application/json", Cookie: cookie },
+      body: "{}",
+    }), openEnv);
+    expect(created.status).toBe(201);
+    expect((await created.json()).data.code).toMatch(/^[A-HJ-KM-NP-Z2-9]{6}$/);
+  });
 });

@@ -1,5 +1,5 @@
 import { deviceLabel, parseUserAgent } from "./ua";
-import { authenticatedAccessEmail, isAdminEmail } from "./access";
+import { authenticatedAccessEmail, isAccessConfigured, isAdminEmail } from "./access";
 import { hmacHex, validPairSecret } from "./pair-codes";
 import { errorResponse, jsonResponse, readJsonObject } from "./http";
 import { hashToken, newId, newOpaqueToken } from "./security";
@@ -218,7 +218,7 @@ export async function getCurrentDevice(request: Request, env: Env, now = Math.fl
       deviceType: device.deviceType,
       printerPaired: device.printerPaired,
     },
-    isAdmin: isAdminEmail(env, await authenticatedAccessEmail(request, env)),
+    isAdmin: !isAccessConfigured(env) || isAdminEmail(env, await authenticatedAccessEmail(request, env)),
     inApp: headerInfo.in_app,
     printerSupported: isSupportedPrinter(device) && headerInfo.chromium,
   });

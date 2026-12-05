@@ -1044,7 +1044,8 @@ a { color: inherit; text-decoration: none; }
   grid-template-columns: 1fr 1fr;
   gap: 0.65rem;
 }
-.pair-actions > :first-child { grid-column: 1 / -1; }
+.pair-actions > :first-child,
+.pair-actions > :last-child { grid-column: 1 / -1; }
 
 /* Responsive Breakpoints */
 @media (max-width: 1000px) {

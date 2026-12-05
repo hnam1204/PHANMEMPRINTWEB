@@ -64,6 +64,10 @@ function normalizeEmail(email: string | undefined): string | null {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) ? normalized : null;
 }
 
+export function isAccessConfigured(env: Env): boolean {
+  return Boolean(env.ADMIN_EMAILS?.trim() || env.CF_ACCESS_TEAM_DOMAIN?.trim() || env.CF_ACCESS_AUD?.trim());
+}
+
 export function isAdminEmail(env: Env, email: string | null): boolean {
   if (!email) return false;
   const normalized = normalizeEmail(email);
@@ -118,6 +122,7 @@ export async function authenticatedAccessEmail(request: Request, env: Env, now =
 }
 
 export async function requireAdmin(request: Request, env: Env): Promise<string | Response> {
+  if (!isAccessConfigured(env)) return "host";
   const email = await authenticatedAccessEmail(request, env);
   if (email && isAdminEmail(env, email)) return email;
   return errorResponse("FORBIDDEN", "Bạn không có quyền quản trị thiết bị.", 403);
