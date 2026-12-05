@@ -138,7 +138,7 @@ export async function printerQueue(request: Request, env: Env, now = Math.floor(
     `SELECT
       SUM(CASE WHEN status = 'QUEUED' THEN 1 ELSE 0 END) AS queued,
       SUM(CASE WHEN status IN ('FAILED', 'UNCERTAIN') THEN 1 ELSE 0 END) AS attention,
-      SUM(CASE WHEN status = 'COMPLETED' AND completed_at >= ? THEN 1 ELSE 0 END) AS completedToday
+      SUM(CASE WHEN status = 'COMPLETED' AND completed_at >= ? THEN 1 ELSE 0 END) AS "completedToday"
      FROM print_jobs WHERE expires_at > ? OR status IN ('COMPLETED', 'CANCELLED', 'EXPIRED')`,
   ).bind(dayStart, now).first<{ queued: number | null; attention: number | null; completedToday: number | null }>();
   const rows = await env.DB.prepare(

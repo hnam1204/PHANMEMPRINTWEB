@@ -48,13 +48,13 @@ async function recordPairFailure(env: Env, keys: [string, string], now: number):
       `INSERT INTO rate_limits (key, count, window_start, locked_until)
        VALUES (?, 1, ?, NULL)
        ON CONFLICT(key) DO UPDATE SET
-         count = CASE WHEN locked_until > ? THEN count WHEN window_start + ? <= ? OR locked_until <= ? THEN 1 ELSE count + 1 END,
-         window_start = CASE WHEN locked_until > ? THEN window_start WHEN window_start + ? <= ? OR locked_until <= ? THEN ? ELSE window_start END,
+         count = CASE WHEN rate_limits.locked_until > ? THEN rate_limits.count WHEN rate_limits.window_start + ? <= ? OR rate_limits.locked_until <= ? THEN 1 ELSE rate_limits.count + 1 END,
+         window_start = CASE WHEN rate_limits.locked_until > ? THEN rate_limits.window_start WHEN rate_limits.window_start + ? <= ? OR rate_limits.locked_until <= ? THEN ? ELSE rate_limits.window_start END,
          locked_until = CASE
-           WHEN locked_until > ? THEN locked_until
-           WHEN window_start + ? <= ? OR locked_until <= ? THEN NULL
-           WHEN count >= ? THEN ?
-           ELSE locked_until
+           WHEN rate_limits.locked_until > ? THEN rate_limits.locked_until
+           WHEN rate_limits.window_start + ? <= ? OR rate_limits.locked_until <= ? THEN NULL
+           WHEN rate_limits.count >= ? THEN ?
+           ELSE rate_limits.locked_until
          END
        RETURNING locked_until`,
     ).bind(

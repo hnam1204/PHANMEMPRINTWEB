@@ -38,9 +38,10 @@ export default {
         const response = await handleApi(request, { ...env, DB: database, ADMIN_AUTH: adminAuth });
         ctx.waitUntil(database.close());
         return response;
-      } catch {
+      } catch (error) {
         if (database) ctx.waitUntil(database.close().catch(() => undefined));
-        console.error(JSON.stringify({ level: "error", code: "INTERNAL_ERROR" }));
+        const sqlState = (error as { code?: string })?.code;
+        console.error(JSON.stringify({ level: "error", code: "INTERNAL_ERROR", sqlState }));
         return errorResponse("INTERNAL_ERROR", "Đã xảy ra lỗi máy chủ.", 500);
       }
     }

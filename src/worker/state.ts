@@ -54,6 +54,7 @@ export async function transitionJob(env: Env, request: ClaimRequest | MoveReques
     return { kind: "conflict" };
   }
 
+  const hasPrinterAuth = request.printerTokenHash ? 1 : 0;
   const job = await env.DB.prepare(
     `UPDATE print_jobs
      SET status = ?,
@@ -63,10 +64,10 @@ export async function transitionJob(env: Env, request: ClaimRequest | MoveReques
      WHERE id = ? AND status = ? AND (? = 'EXPIRED' OR expires_at > ?)
        AND (? <> 'PRINTING' OR lease_expires_at > ?)
        AND (? <> 'QUEUED' OR (lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
-       AND (? <> 'UNCERTAIN' OR ? IS NOT NULL OR (lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
-       AND (? IS NULL OR EXISTS (
+       AND (? <> 'UNCERTAIN' OR ? = 1 OR (lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
+       AND (? = 0 OR EXISTS (
          SELECT 1 FROM printer_lock JOIN devices ON devices.id = printer_lock.holder_device_id
-         WHERE singleton = 1 AND printer_lock.token_hash = ? AND lease_expires_at > ? AND devices.printer_paired = 1
+         WHERE singleton = 1 AND printer_lock.token_hash = ? AND printer_lock.lease_expires_at > ? AND devices.printer_paired = 1
        ))
      RETURNING *`,
   ).bind(
@@ -84,10 +85,10 @@ export async function transitionJob(env: Env, request: ClaimRequest | MoveReques
     request.to,
     request.now,
     request.to,
-    request.printerTokenHash ?? null,
+    hasPrinterAuth,
     request.now,
-    request.printerTokenHash ?? null,
-    request.printerTokenHash ?? null,
+    hasPrinterAuth,
+    request.printerTokenHash ?? "",
     request.now,
   ).first<JobRow>();
   return job ? { kind: "ok", job } : { kind: "conflict" };
