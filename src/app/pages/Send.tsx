@@ -133,6 +133,12 @@ export function Send({
   }, []);
 
   useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(""), 4500);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  useEffect(() => {
     void refresh();
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
@@ -273,7 +279,7 @@ export function Send({
       <section className="panel host-code-banner sender-connect-banner" aria-label="Mã kết nối máy chủ">
         <div className="host-code-main">
           <label htmlFor="host-code" className="eyebrow">Mã kết nối máy chủ</label>
-          <p>Nhập mã 6 ký tự đang hiển thị trên màn hình <strong>Máy chủ</strong> để kết nối tới máy in.</p>
+          <p>Nhập mã 6 ký tự trên màn hình <strong>Máy chủ</strong> để liên kết tới máy in.</p>
         </div>
         <div className="sender-connect-controls">
           <input
@@ -284,7 +290,7 @@ export function Send({
             autoComplete="off"
             spellCheck={false}
             maxLength={7}
-            placeholder="Mã 6 ký tự"
+            placeholder="MÃ 6 KÝ TỰ"
             value={hostCode}
             onChange={(event) => onHostCodeChange(event.currentTarget.value)}
             required
@@ -302,7 +308,6 @@ export function Send({
           {!file || !previewUrl ? (
             <div className="ctrlp-empty-preview">
               <FileDrop file={file} onFileChange={setFile} />
-              <p className="form-footnote">Chọn bất kỳ tệp nào (PDF, Word, Excel, Ảnh, TXT, ZIP…) để xem trước và gửi in.</p>
             </div>
           ) : (
             <>

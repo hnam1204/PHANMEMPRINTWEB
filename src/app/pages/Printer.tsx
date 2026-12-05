@@ -272,6 +272,12 @@ export function Printer({
   }, []);
 
   useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(""), 4500);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  useEffect(() => {
     if (!ready) return;
     void syncQueue();
     const intervalMs = wsConnected ? 25_000 : 1500;
@@ -607,29 +613,23 @@ export function Printer({
 
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {message && <p className="notice notice-success" role="status">{message}</p>}
-      {ready && !standalone && (
-        <aside className="notice notice-warning">
-          <span><strong>Đang mở bằng Tab thường:</strong> trình duyệt luôn bắt bấm nút In thủ công. Để tự động in thẳng ra máy Epson không hiện hộp thoại, hãy đóng tab này và chạy file tự động in.</span>
-          <button type="button" className="button button-small button-primary" onClick={downloadKioskLauncher}>
-            Tải epson-auto-print.bat
-          </button>
-        </aside>
-      )}
 
       {ready && hostCode && (
         <section className="panel host-code-banner" aria-label="Mã kết nối máy chủ">
           <div className="host-code-main">
-            <span className="eyebrow">Mã máy chủ cho máy con nhập</span>
+            <div className="host-code-heading">
+              <span className="eyebrow">Mã máy chủ cho máy con nhập</span>
+              <span className="host-spec-tag">1 máy chủ · 9 máy con · Tự xóa 5 phút</span>
+            </div>
             <strong className="host-code-value" aria-label={`Mã máy chủ ${hostCode}`}>{formattedCode}</strong>
-            <p>Máy con mở trang gửi và nhập mã này để đẩy lệnh trực tiếp vào máy in. Tối đa 1 máy chủ + 9 máy con · tự xóa sạch sau 5 phút.</p>
           </div>
           <div className="host-code-actions">
-            <button type="button" className={`button ${directOpen ? "button-primary" : "button-outline"}`} onClick={() => setDirectOpen((prev) => !prev)}>
-              {directOpen ? "Đóng in trực tiếp" : "+ In file trên máy này"}
+            <button type="button" className={`button button-small ${directOpen ? "button-primary" : "button-outline"}`} onClick={() => setDirectOpen((prev) => !prev)}>
+              {directOpen ? "Đóng in tại máy" : "+ In tại máy này"}
             </button>
-            <button type="button" className="button button-primary" disabled={pending} onClick={() => void copyValue(hostCode, "Đã sao chép mã máy chủ.")}>Sao chép mã</button>
-            <button type="button" className="button button-outline" disabled={pending} onClick={() => void copyValue(senderLink, "Đã sao chép liên kết cho máy con.")}>Sao chép link máy con</button>
-            <button type="button" className="button button-subtle" disabled={pending} onClick={() => void rotateCode()}>Đổi mã mới</button>
+            <button type="button" className="button button-small button-primary" disabled={pending} onClick={() => void copyValue(hostCode, "Đã sao chép mã máy chủ.")}>Sao chép mã</button>
+            <button type="button" className="button button-small button-outline" disabled={pending} onClick={() => void copyValue(senderLink, "Đã sao chép liên kết cho máy con.")}>Link máy con</button>
+            <button type="button" className="button button-small button-subtle" disabled={pending} onClick={() => void rotateCode()}>Đổi mã</button>
           </div>
         </section>
       )}
@@ -823,13 +823,16 @@ export function Printer({
               )}
             </section>
 
-            <details className="panel kiosk-card kiosk-details" open={!standalone}>
+            <details className="panel kiosk-card kiosk-details">
               <summary className="kiosk-summary">
-                <span>Máy in & chế độ in tự động ({standalone ? "App/Kiosk" : "Tab thường"})</span>
+                <span>Cài đặt máy in & tự động in</span>
+                <span className={`kiosk-mode-tag${standalone ? " is-kiosk" : ""}`}>
+                  {standalone ? "App / Kiosk" : "Tab thường · Tải .bat"}
+                </span>
               </summary>
               <div className="kiosk-details-body">
                 <div className="field-stack">
-                  <label htmlFor="local-printer-name">Tên máy in đang dùng (mặc định của Windows)</label>
+                  <label htmlFor="local-printer-name">Tên máy in đang dùng (mặc định Windows)</label>
                   <input
                     id="local-printer-name"
                     type="text"
@@ -844,7 +847,9 @@ export function Printer({
                   </button>
                 </div>
                 <p className="kiosk-note">
-                  Đặt Epson làm <strong>máy in mặc định</strong> trên Windows rồi chạy file <code>.bat</code> trên để bỏ qua hộp thoại chọn máy in thủ công. Giữ tab mở và tắt ngủ màn hình khi trực máy in.
+                  {standalone
+                    ? "Đang chạy chế độ Kiosk tự in thẳng qua máy in mặc định Windows."
+                    : <>Tab thường luôn hỏi hộp thoại In. Đặt Epson làm <strong>máy in mặc định Windows</strong> rồi chạy file <code>.bat</code> để tự động in không cần bấm tay.</>}
                 </p>
               </div>
             </details>
