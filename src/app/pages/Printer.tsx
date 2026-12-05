@@ -16,14 +16,50 @@ interface PrinterSyncResponse {
   claimedJob: Job | null;
 }
 
+interface UsbDeviceInfo {
+  productName?: string;
+  manufacturerName?: string;
+  vendorId: number;
+  productId: number;
+}
+
+interface NavigatorWithUsb extends Navigator {
+  usb?: {
+    getDevices(): Promise<UsbDeviceInfo[]>;
+    requestDevice(options: { filters: { vendorId: number }[] }): Promise<UsbDeviceInfo>;
+  };
+}
+
 const terminal = new Set(["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
 
-function savedAutoPrint(): boolean {
+function readBoolPref(key: string, fallback: boolean): boolean {
   try {
-    return localStorage.getItem("etp:auto_print") !== "0";
+    const val = localStorage.getItem(key);
+    return val === null ? fallback : val === "1";
   } catch {
-    return true;
+    return fallback;
   }
+}
+
+function readStringPref(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function isStandaloneMode(): boolean {
+  try {
+    return window.matchMedia("(display-mode: standalone)").matches;
+  } catch {
+    return false;
+  }
+}
+
+function formatUsbPrinter(device: UsbDeviceInfo): string {
+  const name = [device.manufacturerName, device.productName].filter(Boolean).join(" ").trim();
+  return name || `Epson USB (${device.vendorId.toString(16)}:${device.productId.toString(16)})`;
 }
 
 export function Printer({
@@ -40,7 +76,11 @@ export function Printer({
   const [overview, setOverview] = useState<PrinterSyncResponse | null>(null);
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [documentLoaded, setDocumentLoaded] = useState(false);
-  const [autoPrint, setAutoPrint] = useState(savedAutoPrint);
+  const [autoPrint, setAutoPrint] = useState(() => readBoolPref("etp:auto_print", true));
+  const [autoAdvance, setAutoAdvance] = useState(() => readBoolPref("etp:auto_advance", false));
+  const [printerLabel, setPrinterLabel] = useState(() => readStringPref("etp:printer_name"));
+  const [usbPrinters, setUsbPrinters] = useState<string[]>([]);
+  const [standalone] = useState(isStandaloneMode);
   const [busyConflict, setBusyConflict] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -49,7 +89,22 @@ export function Printer({
   const pollLock = useRef(false);
   const pendingSync = useRef(false);
   const autoPrintedJobId = useRef<string | null>(null);
+  const printingJobRef = useRef<Job | null>(null);
   const registration = useRef<Promise<{ data: { code: string } }> | null>(null);
+
+  const usbSupported = typeof navigator !== "undefined" && Boolean((navigator as NavigatorWithUsb).usb);
+
+  useEffect(() => {
+    const usb = (navigator as NavigatorWithUsb).usb;
+    if (!usb) return;
+    void usb.getDevices().then((devices) => {
+      const epsons = devices.filter((d) => d.vendorId === 0x04b8).map(formatUsbPrinter);
+      if (epsons.length) {
+        setUsbPrinters(epsons);
+        setPrinterLabel((prev) => prev || epsons[0]);
+      }
+    }).catch(() => undefined);
+  }, []);
 
   const syncQueue = useCallback(async () => {
     if (pollLock.current) {
@@ -133,21 +188,57 @@ export function Printer({
     return () => { window.clearInterval(poller); window.clearInterval(heartbeat); };
   }, [ready, wsConnected, syncQueue, onRefreshDevice]);
 
+  const completeAfterPrint = useCallback(async (job: Job) => {
+    try {
+      await apiRequest(`/api/printer/jobs/${job.id}/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "COMPLETED" }),
+      });
+      printingJobRef.current = null;
+      setCurrentJob(null);
+      setDocumentLoaded(false);
+      setMessage(`Đã tự động đẩy lệnh "${job.fileName}" sang máy in.`);
+      await syncQueue();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }, [syncQueue]);
+
   const printCurrentDocument = useCallback(async () => {
     if (!currentJob || currentJob.status !== "CLAIMED" || !documentLoaded || !frameRef.current?.contentWindow) return;
     setPending(true);
     setError("");
     try {
       await apiRequest(`/api/printer/jobs/${currentJob.id}/status`, { method: "POST", body: JSON.stringify({ status: "PRINTING" }) });
-      setCurrentJob((prev) => (prev && prev.id === currentJob.id ? { ...prev, status: "PRINTING" } : prev));
-      frameRef.current.contentWindow.focus();
-      frameRef.current.contentWindow.print();
+      const printingJob: Job = { ...currentJob, status: "PRINTING" };
+      printingJobRef.current = printingJob;
+      setCurrentJob(printingJob);
+
+      const frameWin = frameRef.current.contentWindow;
+      if (autoAdvance) {
+        let handled = false;
+        const onAfterPrint = () => {
+          if (handled) return;
+          handled = true;
+          frameWin.removeEventListener("afterprint", onAfterPrint);
+          window.removeEventListener("afterprint", onAfterPrint);
+          if (printingJobRef.current?.id === printingJob.id) {
+            void completeAfterPrint(printingJob);
+          }
+        };
+        frameWin.addEventListener("afterprint", onAfterPrint);
+        window.addEventListener("afterprint", onAfterPrint);
+      }
+
+      frameWin.focus();
+      frameWin.print();
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
       setPending(false);
     }
-  }, [currentJob, documentLoaded]);
+  }, [currentJob, documentLoaded, autoAdvance, completeAfterPrint]);
 
   useEffect(() => {
     if (!autoPrint || pending || !currentJob || currentJob.status !== "CLAIMED" || !documentLoaded) return;
@@ -159,6 +250,74 @@ export function Printer({
   function toggleAutoPrint(next: boolean) {
     setAutoPrint(next);
     try { localStorage.setItem("etp:auto_print", next ? "1" : "0"); } catch { /* Optional storage. */ }
+    if (next) {
+      setMessage("Đã bật chế độ tự động in ngay khi nhận lệnh mới.");
+    }
+  }
+
+  function toggleAutoAdvance(next: boolean) {
+    setAutoAdvance(next);
+    try { localStorage.setItem("etp:auto_advance", next ? "1" : "0"); } catch { /* Optional storage. */ }
+  }
+
+  function savePrinterLabel(value: string) {
+    setPrinterLabel(value);
+    try { localStorage.setItem("etp:printer_name", value); } catch { /* Optional storage. */ }
+  }
+
+  async function scanUsbEpson() {
+    const usb = (navigator as NavigatorWithUsb).usb;
+    if (!usb) return;
+    setError("");
+    try {
+      const device = await usb.requestDevice({ filters: [{ vendorId: 0x04b8 }] });
+      const name = formatUsbPrinter(device);
+      setUsbPrinters((prev) => (prev.includes(name) ? prev : [name, ...prev]));
+      savePrinterLabel(name);
+      setMessage(`Đã nhận diện thiết bị USB: ${name}`);
+    } catch (cause) {
+      if ((cause as { name?: string })?.name !== "NotFoundError") {
+        setError(errorMessage(cause));
+      }
+    }
+  }
+
+  function downloadKioskLauncher() {
+    const url = `${window.location.origin}/in?kiosk=1`;
+    const script = [
+      "@echo off",
+      "setlocal",
+      `set TARGET_URL=${url}`,
+      'if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
+      '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --app=%TARGET_URL%',
+      "  exit /b",
+      ")",
+      'if exist "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" (',
+      '  start "" "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --app=%TARGET_URL%',
+      "  exit /b",
+      ")",
+      'if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" (',
+      '  start "" "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing --app=%TARGET_URL%',
+      "  exit /b",
+      ")",
+      'if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" (',
+      '  start "" "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing --app=%TARGET_URL%',
+      "  exit /b",
+      ")",
+      "echo Khong tim thay Chrome hoac Edge. Hay mo trinh duyet thu cong.",
+      "pause",
+      "",
+    ].join("\r\n");
+    const blob = new Blob([script], { type: "application/x-bat" });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = "epson-auto-print.bat";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+    setMessage("Đã tải epson-auto-print.bat. Nhấp đúp file này trên Windows để in tự động không cần chọn hộp thoại.");
   }
 
   async function activate(force = false) {
@@ -215,6 +374,7 @@ export function Printer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
+      printingJobRef.current = null;
       setCurrentJob(null);
       setDocumentLoaded(false);
       setMessage(status === "COMPLETED" ? "Đã ghi nhận xác nhận hoàn thành." : status === "FAILED" ? "Lệnh đã được đánh dấu thất bại." : "Lệnh được giữ ở trạng thái chưa xác nhận.");
@@ -254,9 +414,18 @@ export function Printer({
         <div>
           <p className="eyebrow">Epson Temp Print</p>
           <h1>Máy chủ – chế độ nhận lệnh in</h1>
-          <p className="printer-host">{hostName}</p>
+          <p className="printer-host">{hostName}{printerLabel ? ` · Máy in: ${printerLabel}` : ""}</p>
         </div>
         <div className="printer-header-actions">
+          <button
+            type="button"
+            className={`button button-small auto-mode-btn${autoPrint ? " is-on" : ""}`}
+            aria-pressed={autoPrint}
+            onClick={() => toggleAutoPrint(!autoPrint)}
+          >
+            <span className="connection-dot" aria-hidden="true" />
+            {autoPrint ? "Tự động in: BẬT" : "Tự động in: TẮT"}
+          </button>
           <span className={`printer-pill${ready ? " is-ready" : ""}`}>
             <span className="connection-dot" aria-hidden="true" />
             {ready ? (wsConnected ? "Realtime trực tuyến" : "Đang hoạt động") : "Chưa hoạt động"}
@@ -308,8 +477,8 @@ export function Printer({
               <div><p className="eyebrow">ĐANG IN</p><h2 id="current-print-heading">{currentJob?.fileName ?? "Không có lệnh đang in"}</h2></div>
               <div className="printer-heading-right">
                 <label className="auto-print-toggle">
-                  <input type="checkbox" checked={autoPrint} onChange={(e) => toggleAutoPrint(e.currentTarget.checked)} />
-                  <span>Tự động mở in</span>
+                  <input type="checkbox" checked={autoAdvance} onChange={(e) => toggleAutoAdvance(e.currentTarget.checked)} />
+                  <span>Tự qua lệnh tiếp sau khi in</span>
                 </label>
                 {currentJob && <StatusBadge status={currentJob.status} />}
               </div>
@@ -346,6 +515,40 @@ export function Printer({
               <div className="stat-item"><span>Cần kiểm tra</span><strong className={overview?.attention ? "stat-warning" : ""}>{overview?.attention ?? 0}</strong></div>
               <div className="stat-item"><span>Đồng bộ lệnh</span><strong className="stat-small">{wsConnected ? "Tức thời (WebSocket)" : "Dự phòng mỗi 1,5 giây"}</strong></div>
             </section>
+
+            <section className="panel kiosk-card" aria-label="Máy in của thiết bị hiện tại">
+              <div className="panel-heading">
+                <h2>Máy in trên thiết bị này</h2>
+                <span className={`badge`}>{standalone ? "Chế độ App/Kiosk" : "Tab thường"}</span>
+              </div>
+              <div className="field-stack">
+                <label htmlFor="local-printer-name">Tên máy in đang dùng (mặc định của Windows)</label>
+                <input
+                  id="local-printer-name"
+                  type="text"
+                  placeholder="VD: EPSON L3210 Series (Default Windows)"
+                  value={printerLabel}
+                  onChange={(e) => savePrinterLabel(e.currentTarget.value)}
+                />
+              </div>
+              {usbPrinters.length > 0 && (
+                <p className="kiosk-detected">USB Epson đã nhận: <strong>{usbPrinters.join(", ")}</strong></p>
+              )}
+              <div className="kiosk-actions">
+                {usbSupported && (
+                  <button type="button" className="button button-small button-outline" onClick={() => void scanUsbEpson()}>
+                    Nhận diện Epson USB
+                  </button>
+                )}
+                <button type="button" className="button button-small button-primary" onClick={downloadKioskLauncher}>
+                  Tải file mở In Tự Động (.bat)
+                </button>
+              </div>
+              <p className="kiosk-note">
+                Do bảo mật trình duyệt không tự đọc danh sách máy in Windows. Đặt Epson làm <strong>máy in mặc định</strong> trên Windows rồi chạy file <code>.bat</code> trên để bỏ qua hoàn toàn hộp thoại chọn máy in thủ công.
+              </p>
+            </section>
+
             <section className="panel printer-log">
               <div className="panel-heading"><h2>Nhật ký gần đây</h2></div>
               {activeJobs.length === 0 ? <p className="empty-state">Chưa có lệnh in.</p> : (

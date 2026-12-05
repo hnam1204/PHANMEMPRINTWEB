@@ -17,6 +17,14 @@ function savedRole(): UserRole | null {
   try {
     localStorage.removeItem("epson-temp-print:device");
     localStorage.removeItem("etp:role");
+    const params = new URLSearchParams(window.location.search);
+    if (window.location.pathname === "/in" && params.get("kiosk") === "1") {
+      params.delete("kiosk");
+      const query = params.toString();
+      window.history.replaceState(null, "", `/in${query ? `?${query}` : ""}`);
+      sessionStorage.setItem("etp:role", "printer");
+      return "printer";
+    }
     const value = sessionStorage.getItem("etp:role");
     if (value === "sender" || value === "printer") return value;
     if (initialHostCode && window.location.pathname === "/gui") {
