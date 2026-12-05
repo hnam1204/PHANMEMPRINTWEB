@@ -34,6 +34,7 @@ function savedRole(): UserRole | null {
       const query = params.toString();
       window.history.replaceState(null, "", `/in${query ? `?${query}` : ""}`);
       sessionStorage.setItem("etp:role", "printer");
+      sessionStorage.setItem("etp:kiosk", "1");
       return "printer";
     }
     const value = sessionStorage.getItem("etp:role");

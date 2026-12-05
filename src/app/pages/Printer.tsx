@@ -44,7 +44,11 @@ function readStringPref(key: string): string {
 
 function isStandaloneMode(): boolean {
   try {
-    return window.matchMedia("(display-mode: standalone)").matches;
+    return (
+      sessionStorage.getItem("etp:kiosk") === "1"
+      || window.matchMedia("(display-mode: standalone)").matches
+      || window.matchMedia("(display-mode: minimal-ui)").matches
+    );
   } catch {
     return false;
   }
@@ -299,14 +303,17 @@ export function Printer({
   }, [syncQueue]);
 
   const printCurrentDocument = useCallback(async () => {
-    if (!currentJob || currentJob.status !== "CLAIMED" || !documentLoaded || !frameRef.current?.contentWindow) return;
+    if (!currentJob || (currentJob.status !== "CLAIMED" && currentJob.status !== "PRINTING") || !documentLoaded || !frameRef.current?.contentWindow) return;
     setPending(true);
     setError("");
     try {
-      await apiRequest(`/api/printer/jobs/${currentJob.id}/status`, { method: "POST", body: JSON.stringify({ status: "PRINTING" }) });
-      const printingJob: Job = { ...currentJob, status: "PRINTING" };
+      let printingJob = currentJob;
+      if (currentJob.status === "CLAIMED") {
+        await apiRequest(`/api/printer/jobs/${currentJob.id}/status`, { method: "POST", body: JSON.stringify({ status: "PRINTING" }) });
+        printingJob = { ...currentJob, status: "PRINTING" };
+        setCurrentJob(printingJob);
+      }
       printingJobRef.current = printingJob;
-      setCurrentJob(printingJob);
 
       const frameWin = frameRef.current.contentWindow;
       if (autoAdvance) {
@@ -334,7 +341,7 @@ export function Printer({
         focusTimer = window.setTimeout(() => {
           if (!handled) window.addEventListener("focus", onWindowFocus);
         }, 500);
-        if (standalone && printingJob.contentType === "application/pdf") {
+        if (standalone) {
           kioskFallbackTimer = window.setTimeout(finish, 2500);
         }
       }
@@ -352,8 +359,12 @@ export function Printer({
     if (!autoPrint || pending || !currentJob || currentJob.status !== "CLAIMED" || !documentLoaded) return;
     if (!isBrowserPrintable(currentJob.contentType)) return;
     if (autoPrintedJobId.current === currentJob.id) return;
-    autoPrintedJobId.current = currentJob.id;
-    void printCurrentDocument();
+    const jobId = currentJob.id;
+    const timer = window.setTimeout(() => {
+      autoPrintedJobId.current = jobId;
+      void printCurrentDocument();
+    }, 200);
+    return () => window.clearTimeout(timer);
   }, [autoPrint, pending, currentJob, documentLoaded, printCurrentDocument]);
 
   function toggleAutoPrint(next: boolean) {
@@ -376,12 +387,14 @@ export function Printer({
 
   function downloadKioskLauncher() {
     const baseUrl = `${window.location.origin}/in?kiosk=1`;
+    const psConfig = "$printers = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit' }); if ($printers.Count -gt 0) { $pick = ($printers | Where-Object { $_.Name -match 'EPSON' } | Select-Object -First 1); if (-not $pick) { $pick = ($printers | Where-Object { $_.Default } | Select-Object -First 1) }; if (-not $pick) { $pick = $printers[0] }; if (-not $pick.Default) { (New-Object -ComObject WScript.Network).SetDefaultPrinter($pick.Name) }; $prefDir = Join-Path $env:LocalAppData 'NHN-Print-Kiosk\\Default'; New-Item -ItemType Directory -Force -Path $prefDir | Out-Null; $prefFile = Join-Path $prefDir 'Preferences'; $prefs = if (Test-Path $prefFile) { try { Get-Content $prefFile -Raw | ConvertFrom-Json } catch { [pscustomobject]@{} } } else { [pscustomobject]@{} }; $sticky = (@{ version = 2; recentDestinations = @(@{ id = $pick.Name; origin = 'local'; capabilities = $null; displayName = $pick.Name; extensionId = ''; extensionName = '' }); isHeaderFooterEnabled = $false; isCssBackgroundEnabled = $true } | ConvertTo-Json -Compress -Depth 6); if (-not $prefs.printing) { $prefs | Add-Member -NotePropertyName printing -NotePropertyValue ([pscustomobject]@{}) -Force }; $prefs.printing | Add-Member -NotePropertyName print_preview_sticky_settings -NotePropertyValue ([pscustomobject]@{ appState = $sticky }) -Force; [System.IO.File]::WriteAllText($prefFile, ($prefs | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false))); Write-Host ('May in tu dong: ' + $pick.Name) } else { Write-Host 'Chua tim thay may in vat ly (Epson) tren Windows. Hay cam may in truoc.' }";
     const script = [
       "@echo off",
       "setlocal",
       'set "PC_NAME=%COMPUTERNAME%"',
       `set "TARGET_URL=${baseUrl}&pc=%PC_NAME: =+%"`,
       'set "PROFILE_DIR=%LocalAppData%\\NHN-Print-Kiosk"',
+      `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psConfig}"`,
       'if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
       '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
       "  exit /b",
@@ -594,6 +607,14 @@ export function Printer({
 
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {message && <p className="notice notice-success" role="status">{message}</p>}
+      {ready && !standalone && (
+        <aside className="notice notice-warning">
+          <span><strong>Đang mở bằng Tab thường:</strong> trình duyệt luôn bắt bấm nút In thủ công. Để tự động in thẳng ra máy Epson không hiện hộp thoại, hãy đóng tab này và chạy file tự động in.</span>
+          <button type="button" className="button button-small button-primary" onClick={downloadKioskLauncher}>
+            Tải epson-auto-print.bat
+          </button>
+        </aside>
+      )}
 
       {ready && hostCode && (
         <section className="panel host-code-banner" aria-label="Mã kết nối máy chủ">
@@ -740,7 +761,7 @@ export function Printer({
                     </div>
                     <div className="print-actions">
                       {printable ? (
-                        <button type="button" className="button button-primary" disabled={!documentLoaded || pending || currentJob.status !== "CLAIMED"} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
+                        <button type="button" className="button button-primary" disabled={!documentLoaded || pending || (currentJob.status !== "CLAIMED" && currentJob.status !== "PRINTING")} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
                       ) : (
                         <a className="button button-primary" href={downloadUrl} download={currentJob.fileName}>Tải tệp xuống</a>
                       )}
