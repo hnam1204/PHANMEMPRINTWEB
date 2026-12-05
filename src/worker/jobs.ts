@@ -1,6 +1,7 @@
 import { detectPrintFileType } from "../shared/magic";
 import type { JobStatus } from "../shared/domain";
 import { errorResponse, jsonResponse } from "./http";
+import { notifyHub } from "./hub";
 import { normalizePairCode } from "./pair-codes";
 import { hashToken, newId } from "./security";
 import { transitionJob } from "./state";
@@ -177,6 +178,7 @@ export async function createJob(
   env: Env,
   sender: DevicePrincipal,
   now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const idempotencyKey = request.headers.get("Idempotency-Key") ?? "";
   if (!IDEMPOTENCY_PATTERN.test(idempotencyKey)) {
@@ -251,18 +253,20 @@ export async function createJob(
     return errorResponse("STORAGE_UNAVAILABLE", "Không thể lưu tệp tạm thời.", 503);
   }
 
+  let job: JobRow | null = null;
   try {
-    await env.DB.prepare(
+    job = await env.DB.prepare(
       `INSERT INTO print_jobs (
         id, sender_session_id, idempotency_key, payload_hash, host_name, file_key, file_name,
         content_type, size_bytes, copies, paper_size, orientation, color_mode, status,
         created_at, expires_at, device_id, host_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?)
+      RETURNING *`,
     ).bind(
       id, sender.id, idempotencyKey, payloadHash, sender.label, fileKey, fileName,
       fileType.contentType, bytes.length, options.copies, options.paperSize, options.orientation,
       options.colorMode, now, expiresAt, sender.id, host.id,
-    ).run();
+    ).first<JobRow>();
   } catch {
     await fileStorage.delete(fileKey).catch(() => {
       console.error(JSON.stringify({ level: "error", code: "ORPHAN_FILE_CLEANUP_FAILED" }));
@@ -280,11 +284,14 @@ export async function createJob(
     return errorResponse("STORAGE_UNAVAILABLE", "Không thể tạo lệnh in.", 503);
   }
 
-  const job = await env.DB.prepare("SELECT * FROM print_jobs WHERE id = ? LIMIT 1").bind(id).first<JobRow>();
   if (!job) {
     await fileStorage.delete(fileKey).catch(() => undefined);
     return errorResponse("INTERNAL_ERROR", "Không thể đọc lệnh vừa tạo.", 500);
   }
+  notifyHub(env, host.id, {
+    target: "printer",
+    event: { type: "job:queued", jobId: job.id },
+  }, ctx);
   return jsonResponse({ job: publicJob(job) }, 201);
 }
 
@@ -321,6 +328,7 @@ export async function cancelSenderJob(
   sender: DevicePrincipal,
   id: string,
   now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   if (!JOB_ID_PATTERN.test(id)) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   const current = await env.DB.prepare(
@@ -333,6 +341,10 @@ export async function cancelSenderJob(
   await deleteJobFile(env, result.job, now).catch(() => {
     console.error(JSON.stringify({ level: "error", code: "JOB_FILE_DELETE_DEFERRED" }));
   });
+  notifyHub(env, result.job.host_id, {
+    target: "printer",
+    event: { type: "job:updated", jobId: result.job.id, status: "CANCELLED" },
+  }, ctx);
   return jsonResponse({ job: publicJob(result.job) });
 }
 

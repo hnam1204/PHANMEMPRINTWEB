@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiRequest, errorMessage, formatTime, type Job } from "../types";
 import { copyText, printerSessionId } from "../device";
+import { useHubSocket } from "../realtime";
 import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 
-interface PrinterOverview {
+interface PrinterSyncResponse {
   code: string;
   hostName: string;
   leaseExpiresAt: number;
@@ -12,9 +13,18 @@ interface PrinterOverview {
   attention: number;
   completedToday: number;
   jobs: Job[];
+  claimedJob: Job | null;
 }
 
 const terminal = new Set(["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
+
+function savedAutoPrint(): boolean {
+  try {
+    return localStorage.getItem("etp:auto_print") !== "0";
+  } catch {
+    return true;
+  }
+}
 
 export function Printer({
   hostName,
@@ -27,46 +37,61 @@ export function Printer({
 }) {
   const [ready, setReady] = useState(false);
   const [hostCode, setHostCode] = useState("");
-  const [overview, setOverview] = useState<PrinterOverview | null>(null);
+  const [overview, setOverview] = useState<PrinterSyncResponse | null>(null);
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [documentLoaded, setDocumentLoaded] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [autoPrint, setAutoPrint] = useState(savedAutoPrint);
   const [busyConflict, setBusyConflict] = useState(false);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const frameRef = useRef<HTMLIFrameElement>(null);
   const pollLock = useRef(false);
+  const pendingSync = useRef(false);
+  const autoPrintedJobId = useRef<string | null>(null);
   const registration = useRef<Promise<{ data: { code: string } }> | null>(null);
-  const currentJobRef = useRef(currentJob);
-  currentJobRef.current = currentJob;
 
-  const refreshQueue = useCallback(async () => {
-    if (pollLock.current) return;
+  const syncQueue = useCallback(async () => {
+    if (pollLock.current) {
+      pendingSync.current = true;
+      return;
+    }
     pollLock.current = true;
     try {
-      const response = await apiRequest<{ data: PrinterOverview }>("/api/printer/queue");
-      setOverview(response.data);
-      if (response.data.code) setHostCode(response.data.code);
-      setReady(true);
-      setError("");
-      const active = response.data.jobs.find((job) => job.status === "PRINTING" || job.status === "CLAIMED");
-      if (active) {
-        setCurrentJob(active);
-      } else if (!currentJobRef.current) {
-        const claimed = await apiRequest<{ data: { job: Job | null } }>("/api/printer/claim", { method: "POST" });
-        if (claimed.data.job) {
-          setCurrentJob(claimed.data.job);
-          setDocumentLoaded(false);
-        }
-      } else setCurrentJob(null);
+      do {
+        pendingSync.current = false;
+        const response = await apiRequest<{ data: PrinterSyncResponse }>("/api/printer/sync", { method: "POST" });
+        const data = response.data;
+        setOverview(data);
+        if (data.code) setHostCode(data.code);
+        setReady(true);
+        setBusyConflict(false);
+        setError("");
+        const active = data.claimedJob ?? data.jobs.find((job) => job.status === "PRINTING" || job.status === "CLAIMED") ?? null;
+        setCurrentJob((prev) => {
+          if (active && prev?.id !== active.id) setDocumentLoaded(false);
+          if (!active) setDocumentLoaded(false);
+          return active;
+        });
+      } while (pendingSync.current);
     } catch (cause) {
       setReady(false);
+      setBusyConflict((cause as { code?: string })?.code === "PRINTER_BUSY");
       setError(errorMessage(cause));
       await onRefreshDevice().catch(() => undefined);
     } finally {
       pollLock.current = false;
     }
   }, [onRefreshDevice]);
+
+  const wsConnected = useHubSocket(
+    ready ? `/api/ws?role=printer&session_id=${encodeURIComponent(printerSessionId)}` : null,
+    useCallback((event) => {
+      if (event.type === "job:queued" || event.type === "job:updated") {
+        void syncQueue();
+      }
+    }, [syncQueue]),
+  );
 
   useEffect(() => {
     let active = true;
@@ -95,8 +120,9 @@ export function Printer({
 
   useEffect(() => {
     if (!ready) return;
-    void refreshQueue();
-    const poller = window.setInterval(() => void refreshQueue(), 3000);
+    void syncQueue();
+    const intervalMs = wsConnected ? 15_000 : 1500;
+    const poller = window.setInterval(() => void syncQueue(), intervalMs);
     const heartbeat = window.setInterval(() => {
       void apiRequest("/api/printer/heartbeat", { method: "POST" }).catch((cause) => {
         setReady(false);
@@ -105,7 +131,35 @@ export function Printer({
       });
     }, 20_000);
     return () => { window.clearInterval(poller); window.clearInterval(heartbeat); };
-  }, [ready, refreshQueue, onRefreshDevice]);
+  }, [ready, wsConnected, syncQueue, onRefreshDevice]);
+
+  const printCurrentDocument = useCallback(async () => {
+    if (!currentJob || currentJob.status !== "CLAIMED" || !documentLoaded || !frameRef.current?.contentWindow) return;
+    setPending(true);
+    setError("");
+    try {
+      await apiRequest(`/api/printer/jobs/${currentJob.id}/status`, { method: "POST", body: JSON.stringify({ status: "PRINTING" }) });
+      setCurrentJob((prev) => (prev && prev.id === currentJob.id ? { ...prev, status: "PRINTING" } : prev));
+      frameRef.current.contentWindow.focus();
+      frameRef.current.contentWindow.print();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setPending(false);
+    }
+  }, [currentJob, documentLoaded]);
+
+  useEffect(() => {
+    if (!autoPrint || pending || !currentJob || currentJob.status !== "CLAIMED" || !documentLoaded) return;
+    if (autoPrintedJobId.current === currentJob.id) return;
+    autoPrintedJobId.current = currentJob.id;
+    void printCurrentDocument();
+  }, [autoPrint, pending, currentJob, documentLoaded, printCurrentDocument]);
+
+  function toggleAutoPrint(next: boolean) {
+    setAutoPrint(next);
+    try { localStorage.setItem("etp:auto_print", next ? "1" : "0"); } catch { /* Optional storage. */ }
+  }
 
   async function activate(force = false) {
     setPending(true);
@@ -164,7 +218,7 @@ export function Printer({
       setCurrentJob(null);
       setDocumentLoaded(false);
       setMessage(status === "COMPLETED" ? "Đã ghi nhận xác nhận hoàn thành." : status === "FAILED" ? "Lệnh đã được đánh dấu thất bại." : "Lệnh được giữ ở trạng thái chưa xác nhận.");
-      await refreshQueue();
+      await syncQueue();
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -182,23 +236,7 @@ export function Printer({
         body: JSON.stringify({ status }),
       });
       setMessage(status === "COMPLETED" ? "Đã xác nhận lệnh mơ hồ được in xong." : "Đã xác nhận lệnh mơ hồ chưa in được.");
-      await refreshQueue();
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setPending(false);
-    }
-  }
-
-  async function printCurrentDocument() {
-    if (pending || !currentJob || currentJob.status !== "CLAIMED" || !documentLoaded || !frameRef.current?.contentWindow) return;
-    setPending(true);
-    setError("");
-    try {
-      await apiRequest(`/api/printer/jobs/${currentJob.id}/status`, { method: "POST", body: JSON.stringify({ status: "PRINTING" }) });
-      setCurrentJob({ ...currentJob, status: "PRINTING" });
-      frameRef.current.contentWindow.focus();
-      frameRef.current.contentWindow.print();
+      await syncQueue();
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -219,7 +257,10 @@ export function Printer({
           <p className="printer-host">{hostName}</p>
         </div>
         <div className="printer-header-actions">
-          <span className={`printer-pill${ready ? " is-ready" : ""}`}><span className="connection-dot" aria-hidden="true" />{ready ? "Đang hoạt động" : "Chưa hoạt động"}</span>
+          <span className={`printer-pill${ready ? " is-ready" : ""}`}>
+            <span className="connection-dot" aria-hidden="true" />
+            {ready ? (wsConnected ? "Realtime trực tuyến" : "Đang hoạt động") : "Chưa hoạt động"}
+          </span>
           <button className="button button-small button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
         </div>
       </header>
@@ -263,7 +304,16 @@ export function Printer({
       {ready && (
         <div className="printer-grid">
           <section className="panel current-print-panel" aria-labelledby="current-print-heading">
-            <div className="panel-heading"><div><p className="eyebrow">ĐANG IN</p><h2 id="current-print-heading">{currentJob?.fileName ?? "Không có lệnh đang in"}</h2></div>{currentJob && <StatusBadge status={currentJob.status} />}</div>
+            <div className="panel-heading">
+              <div><p className="eyebrow">ĐANG IN</p><h2 id="current-print-heading">{currentJob?.fileName ?? "Không có lệnh đang in"}</h2></div>
+              <div className="printer-heading-right">
+                <label className="auto-print-toggle">
+                  <input type="checkbox" checked={autoPrint} onChange={(e) => toggleAutoPrint(e.currentTarget.checked)} />
+                  <span>Tự động mở in</span>
+                </label>
+                {currentJob && <StatusBadge status={currentJob.status} />}
+              </div>
+            </div>
             {currentJob ? (
               <>
                 <p className="current-print-meta">{currentJob.copies} bản · {currentJob.paperSize} · {currentJob.orientation === "PORTRAIT" ? "Dọc" : "Ngang"} · {currentJob.colorMode === "MONO" ? "Đen trắng" : "Màu"} · gửi từ {currentJob.hostName}</p>
@@ -294,7 +344,7 @@ export function Printer({
               <div className="stat-item"><span>Đang chờ</span><strong>{overview?.queued ?? 0}</strong></div>
               <div className="stat-item"><span>Hoàn thành hôm nay</span><strong>{overview?.completedToday ?? 0}</strong></div>
               <div className="stat-item"><span>Cần kiểm tra</span><strong className={overview?.attention ? "stat-warning" : ""}>{overview?.attention ?? 0}</strong></div>
-              <div className="stat-item"><span>Kiểm tra lệnh mới</span><strong className="stat-small">Tự động mỗi 3 giây</strong></div>
+              <div className="stat-item"><span>Đồng bộ lệnh</span><strong className="stat-small">{wsConnected ? "Tức thời (WebSocket)" : "Dự phòng mỗi 1,5 giây"}</strong></div>
             </section>
             <section className="panel printer-log">
               <div className="panel-heading"><h2>Nhật ký gần đây</h2></div>

@@ -6,6 +6,8 @@ import { requireAdmin } from "./access";
 import type { Env } from "./types";
 import { validPairSecret } from "./pair-codes";
 
+export { PrintHub } from "./hub";
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (!validPairSecret(env.PAIR_CODE_SECRET)) return errorResponse("CONFIGURATION_ERROR", "PAIR_CODE_SECRET phải có ít nhất 32 ký tự.", 503);
@@ -15,7 +17,7 @@ export default {
       if (invalidRequest) return invalidRequest;
       if (env.ENVIRONMENT === "development" && env.D1_TEST_MODE === "true") {
         try {
-          return await handleApi(request, env);
+          return await handleApi(request, env, ctx);
         } catch {
           console.error(JSON.stringify({ level: "error", code: "INTERNAL_ERROR" }));
           return errorResponse("INTERNAL_ERROR", "Đã xảy ra lỗi máy chủ.", 500);
@@ -35,7 +37,7 @@ export default {
       let database: Awaited<ReturnType<typeof connectPostgres>> | undefined;
       try {
         database = await connectPostgres(connectionString);
-        const response = await handleApi(request, { ...env, DB: database, ADMIN_AUTH: adminAuth });
+        const response = await handleApi(request, { ...env, DB: database, ADMIN_AUTH: adminAuth }, ctx);
         ctx.waitUntil(database.close());
         return response;
       } catch (error) {

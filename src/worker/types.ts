@@ -3,6 +3,7 @@ import type { JobStatus } from "../shared/domain";
 export interface Env {
   DB: D1Database;
   HYPERDRIVE?: Hyperdrive;
+  PRINT_HUB?: DurableObjectNamespace;
   DATABASE_URL?: string;
   D1_TEST_MODE?: string;
   ADMIN_AUTH?: string;

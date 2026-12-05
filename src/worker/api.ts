@@ -3,12 +3,14 @@ import { requireAdmin } from "./access";
 import { normalizePairCode } from "./pair-codes";
 import {
   authenticatePrinter,
+  authenticatePrinterHost,
   claimNextJob,
   heartbeatPrinter,
   printerJobFile,
   printerQueue,
   registerPrinter,
   rotateHostCode,
+  syncPrinter,
   updatePrinterJobStatus,
 } from "./printer";
 import { cancelSenderJob, createJob, getSenderJob, listSenderJobs } from "./jobs";
@@ -17,7 +19,7 @@ import { authenticateDevice } from "./devices";
 import { handlePairingApi } from "./pairing";
 import type { Env, PrinterHostRow } from "./types";
 
-export async function handleApi(request: Request, env: Env): Promise<Response> {
+export async function handleApi(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname.startsWith("/api/admin/")) {
     if (!env.ADMIN_AUTH) {
@@ -54,11 +56,33 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   }
   const pairingResponse = await handlePairingApi(request, env);
   if (pairingResponse) return pairingResponse;
+  if (url.pathname === "/api/ws" && request.method === "GET") {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return errorResponse("INVALID_REQUEST", "Yêu cầu kết nối WebSocket.", 426);
+    }
+    if (!env.PRINT_HUB) return errorResponse("UNAVAILABLE", "WebSocket chưa sẵn sàng.", 503);
+    const role = url.searchParams.get("role");
+    if (role === "printer") {
+      const auth = await authenticatePrinterHost(request, env);
+      if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
+      const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(auth.hostId));
+      return stub.fetch(new Request("https://hub.internal/?role=printer", { headers: request.headers, method: "GET" }));
+    }
+    const device = await authenticateDevice(request, env);
+    if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);
+    const code = normalizePairCode(url.searchParams.get("code"));
+    if (!code) return errorResponse("INVALID_HOST_CODE", "Mã máy chủ không hợp lệ.", 422);
+    const host = await env.DB.prepare("SELECT id FROM printer_hosts WHERE code = ? LIMIT 1")
+      .bind(code).first<{ id: string }>();
+    if (!host) return errorResponse("HOST_NOT_FOUND", "Không tìm thấy máy chủ.", 404);
+    const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(host.id));
+    return stub.fetch(new Request(`https://hub.internal/?role=sender&deviceId=${encodeURIComponent(device.id)}`, { headers: request.headers, method: "GET" }));
+  }
   if (url.pathname === "/api/health" && request.method === "GET") {
     return jsonResponse({ status: "ok" });
   }
   if (url.pathname === "/api/printer/register" && request.method === "POST") {
-    return registerPrinter(request, env);
+    return registerPrinter(request, env, undefined, ctx);
   }
   if (url.pathname === "/api/printer/rotate-code" && request.method === "POST") {
     return rotateHostCode(request, env);
@@ -67,15 +91,18 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     return heartbeatPrinter(request, env);
   }
   if (url.pathname === "/api/printer/claim" && request.method === "POST") {
-    return claimNextJob(request, env);
+    return claimNextJob(request, env, undefined, ctx);
   }
   if (url.pathname === "/api/printer/queue" && request.method === "GET") {
     return printerQueue(request, env);
   }
+  if (url.pathname === "/api/printer/sync" && request.method === "POST") {
+    return syncPrinter(request, env, undefined, ctx);
+  }
   if (url.pathname === "/api/jobs" && request.method === "POST") {
     const device = await authenticateDevice(request, env);
     if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);
-    return createJob(request, env, device);
+    return createJob(request, env, device, undefined, ctx);
   }
   if (url.pathname === "/api/jobs" && request.method === "GET") {
     const device = await authenticateDevice(request, env);
@@ -88,7 +115,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     const id = decodeURIComponent(match[1]);
     const device = await authenticateDevice(request, env);
     if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);
-    if (request.method === "POST" && match[2] === "cancel") return cancelSenderJob(env, device, id);
+    if (request.method === "POST" && match[2] === "cancel") return cancelSenderJob(env, device, id, undefined, ctx);
     if (request.method === "GET" && !match[2]) return getSenderJob(env, device, id);
   }
 
@@ -98,7 +125,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   }
   match = /^\/api\/printer\/jobs\/([^/]+)\/status$/.exec(url.pathname);
   if (match && request.method === "POST") {
-    return updatePrinterJobStatus(request, env, decodeURIComponent(match[1]));
+    return updatePrinterJobStatus(request, env, decodeURIComponent(match[1]), undefined, ctx);
   }
 
   if (request.method === "GET" && url.pathname === "/api/printer/session") {

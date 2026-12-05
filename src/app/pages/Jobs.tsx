@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { JobRow } from "../components/JobRow";
-import { apiRequest, errorMessage, type Job, type UserRole } from "../types";
+import { useHubSocket } from "../realtime";
+import { apiRequest, errorMessage, type Job, type JobStatus, type UserRole } from "../types";
+
+function readStoredHostCode(): string {
+  try {
+    return (localStorage.getItem("etp:host_code") ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6);
+  } catch {
+    return "";
+  }
+}
 
 export function JobsPage({ mode, role }: { mode: "queue" | "history"; role: UserRole }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const hostCode = role === "sender" ? readStoredHostCode() : "";
 
   const refresh = useCallback(async () => {
     const path = role === "sender" ? "/api/jobs" : "/api/printer/queue";
@@ -20,13 +30,23 @@ export function JobsPage({ mode, role }: { mode: "queue" | "history"; role: User
     }
   }, [role]);
 
+  const wsConnected = useHubSocket(
+    role === "sender" && hostCode.length === 6 ? `/api/ws?role=sender&code=${encodeURIComponent(hostCode)}` : null,
+    useCallback((event) => {
+      if (event.type === "job:updated" && event.jobId && event.status) {
+        setJobs((prev) => prev.map((job) => (job.id === event.jobId ? { ...job, status: event.status as JobStatus } : job)));
+        void refresh();
+      }
+    }, [refresh]),
+  );
+
   useEffect(() => {
     void refresh();
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5000);
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, wsConnected ? 15_000 : 3000);
     return () => { document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer); };
-  }, [refresh]);
+  }, [refresh, wsConnected]);
 
   const visibleJobs = jobs.filter((job) => mode === "queue"
     ? ["QUEUED", "CLAIMED", "PRINTING", "UNCERTAIN"].includes(job.status)
@@ -35,7 +55,7 @@ export function JobsPage({ mode, role }: { mode: "queue" | "history"; role: User
   async function cancel(id: string) {
     try {
       await apiRequest(`/api/jobs/${id}/cancel`, { method: "POST" });
-      await refresh();
+      setJobs((prev) => prev.map((job) => (job.id === id ? { ...job, status: "CANCELLED" } : job)));
     } catch (cause) {
       setError(errorMessage(cause));
     }

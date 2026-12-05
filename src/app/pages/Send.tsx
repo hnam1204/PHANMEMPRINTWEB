@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FileDrop } from "../components/FileDrop";
 import { JobRow } from "../components/JobRow";
-import { apiRequest, errorMessage, type Job } from "../types";
+import { useHubSocket } from "../realtime";
+import { apiRequest, errorMessage, type Job, type JobStatus } from "../types";
 import { randomId } from "../device";
 
 async function fileToBase64(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const chunkSize = 24_576;
+  const chunkSize = 49_152;
   const parts: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
     const chunk = bytes.subarray(offset, offset + chunkSize);
@@ -69,13 +70,27 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
     }
   }, [normalizedCode]);
 
+  const wsConnected = useHubSocket(
+    normalizedCode.length === 6 && printerReady ? `/api/ws?role=sender&code=${encodeURIComponent(normalizedCode)}` : null,
+    useCallback((event) => {
+      if (event.type === "job:updated" && event.jobId && event.status) {
+        setJobs((prev) => prev.map((job) => (job.id === event.jobId ? { ...job, status: event.status as JobStatus } : job)));
+        void refresh();
+      } else if (event.type === "host:status") {
+        setPrinterReady(Boolean(event.active));
+        if (event.hostName) setConnectedHost(event.hostName);
+      }
+    }, [refresh]),
+  );
+
   useEffect(() => {
     void refresh();
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5000);
+    const intervalMs = wsConnected ? 15_000 : 3000;
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, intervalMs);
     return () => { document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer); };
-  }, [refresh]);
+  }, [refresh, wsConnected]);
 
   function onHostCodeChange(value: string) {
     const clean = normalizeHostInput(value);
@@ -105,16 +120,15 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
       const base64 = await fileToBase64(file);
       const options = JSON.stringify({ hostCode: normalizedCode, copies, paperSize, orientation, colorMode });
       if (attempt.current?.file !== file || attempt.current.options !== options) attempt.current = { file, options, key: randomId() };
-      await apiRequest("/api/jobs", {
+      const created = await apiRequest<{ data: { job: Job } }>("/api/jobs", {
         method: "POST",
         headers: { "Idempotency-Key": attempt.current.key },
         body: JSON.stringify({ hostCode: normalizedCode, fileName: file.name, fileBase64: base64, copies, paperSize, orientation, colorMode }),
       });
       setFile(null);
       attempt.current = null;
+      setJobs((prev) => [created.data.job, ...prev.filter((job) => job.id !== created.data.job.id)]);
       setMessage("Đã gửi lệnh in tới máy chủ. Tệp sẽ tự xóa sau 20 phút.");
-      const refreshed = await apiRequest<{ data: { jobs: Job[] } }>("/api/jobs");
-      setJobs(refreshed.data.jobs);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {

@@ -1,4 +1,5 @@
 import { errorResponse, jsonResponse, readJsonObject, securityHeaders } from "./http";
+import { notifyHub } from "./hub";
 import { cookieValue, hashToken, newId, newOpaqueToken, sessionCookie } from "./security";
 import { parseUserAgent } from "./ua";
 import { authenticateDevice, isSupportedPrinter } from "./devices";
@@ -10,7 +11,12 @@ import { getFileStorage } from "./file-storage";
 
 const SESSION_ID_PATTERN = /^[a-f0-9]{32,64}$/i;
 
-export async function registerPrinter(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
+export async function registerPrinter(
+  request: Request,
+  env: Env,
+  now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
+): Promise<Response> {
   const body = await readJsonObject(request);
   if (!body || typeof body.session_id !== "string" || !SESSION_ID_PATTERN.test(body.session_id)) {
     return errorResponse("INVALID_REQUEST", "Phiên máy chủ không hợp lệ.", 400);
@@ -78,12 +84,16 @@ export async function registerPrinter(request: Request, env: Env, now = Math.flo
     return errorResponse("INTERNAL_ERROR", "Không thể khởi tạo mã máy chủ.", 500);
   }
 
+  notifyHub(env, host.id, {
+    target: "senders",
+    event: { type: "host:status", active: true, hostName: host.host_name },
+  }, ctx);
   const response = jsonResponse({ hostId: host.id, code: host.code, label: host.host_name, leaseExpiresAt }, 201);
   response.headers.append("Set-Cookie", sessionCookie("printer_session", token, request, PRINTER_LEASE_SECONDS));
   return response;
 }
 
-interface PrinterAuth {
+export interface PrinterAuth {
   hostId: string;
   code: string;
   tokenHash: string;
@@ -91,7 +101,7 @@ interface PrinterAuth {
   leaseExpiresAt: number;
 }
 
-async function authenticatePrinterHost(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<PrinterAuth | null> {
+export async function authenticatePrinterHost(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<PrinterAuth | null> {
   const device = await authenticateDevice(request, env, now);
   const sessionId = request.headers.get("X-Printer-Session") ?? new URL(request.url).searchParams.get("session_id");
   const token = cookieValue(request, "printer_session");
@@ -154,16 +164,26 @@ export async function heartbeatPrinter(request: Request, env: Env, now = Math.fl
   return response;
 }
 
-export async function claimNextJob(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
+export async function claimNextJob(
+  request: Request,
+  env: Env,
+  now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
+): Promise<Response> {
   const auth = await authenticatePrinterHost(request, env, now);
   if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
   const result = await transitionJob(env, { kind: "claim", now, printerTokenHash: auth.tokenHash, hostId: auth.hostId });
+  if (result.kind === "ok") {
+    notifyHub(env, auth.hostId, {
+      target: "device",
+      deviceId: result.job.sender_session_id,
+      event: { type: "job:updated", jobId: result.job.id, status: result.job.status },
+    }, ctx);
+  }
   return jsonResponse({ job: result.kind === "ok" ? publicJob(result.job) : null });
 }
 
-export async function printerQueue(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
-  const auth = await authenticatePrinterHost(request, env, now);
-  if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
+async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number) {
   const vietnamOffsetSeconds = 7 * 60 * 60;
   const dayStart = Math.floor((now + vietnamOffsetSeconds) / 86_400) * 86_400 - vietnamOffsetSeconds;
   const counts = await env.DB.prepare(
@@ -177,7 +197,7 @@ export async function printerQueue(request: Request, env: Env, now = Math.floor(
   const rows = await env.DB.prepare(
     "SELECT * FROM print_jobs WHERE host_id = ? ORDER BY created_at DESC LIMIT 50",
   ).bind(auth.hostId).all<JobRow>();
-  return jsonResponse({
+  return {
     code: auth.code,
     hostName: auth.holderHost,
     leaseExpiresAt: auth.leaseExpiresAt,
@@ -185,7 +205,41 @@ export async function printerQueue(request: Request, env: Env, now = Math.floor(
     attention: counts?.attention ?? 0,
     completedToday: counts?.completedToday ?? 0,
     jobs: rows.results.map(publicJob),
-  });
+  };
+}
+
+export async function printerQueue(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
+  const auth = await authenticatePrinterHost(request, env, now);
+  if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
+  return jsonResponse(await loadPrinterOverview(env, auth, now));
+}
+
+export async function syncPrinter(
+  request: Request,
+  env: Env,
+  now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const auth = await authenticatePrinterHost(request, env, now);
+  if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
+
+  let claimedJob: ReturnType<typeof publicJob> | null = null;
+  const active = await env.DB.prepare(
+    "SELECT id FROM print_jobs WHERE host_id = ? AND status IN ('CLAIMED', 'PRINTING') LIMIT 1",
+  ).bind(auth.hostId).first<{ id: string }>();
+  if (!active) {
+    const claimed = await transitionJob(env, { kind: "claim", now, printerTokenHash: auth.tokenHash, hostId: auth.hostId });
+    if (claimed.kind === "ok") {
+      claimedJob = publicJob(claimed.job);
+      notifyHub(env, auth.hostId, {
+        target: "device",
+        deviceId: claimed.job.sender_session_id,
+        event: { type: "job:updated", jobId: claimed.job.id, status: claimed.job.status },
+      }, ctx);
+    }
+  }
+  const overview = await loadPrinterOverview(env, auth, now);
+  return jsonResponse({ ...overview, claimedJob });
 }
 
 const allowedPrinterStatuses = new Set(["PRINTING", "COMPLETED", "FAILED", "UNCERTAIN"]);
@@ -195,6 +249,7 @@ export async function updatePrinterJobStatus(
   env: Env,
   id: string,
   now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const auth = await authenticatePrinterHost(request, env, now);
   if (!auth) {
@@ -221,6 +276,11 @@ export async function updatePrinterJobStatus(
       console.error(JSON.stringify({ level: "error", code: "JOB_FILE_DELETE_DEFERRED" }));
     });
   }
+  notifyHub(env, auth.hostId, {
+    target: "device",
+    deviceId: result.job.sender_session_id,
+    event: { type: "job:updated", jobId: result.job.id, status: result.job.status },
+  }, ctx);
   return jsonResponse({ job: publicJob(result.job) });
 }
 

@@ -26,5 +26,13 @@ migrations_dir = "migrations"
 binding = "HYPERDRIVE"
 id = "947239402c484b51a485c22d6e7fdabc"
 
+[[durable_objects.bindings]]
+name = "PRINT_HUB"
+class_name = "PrintHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PrintHub"]
+
 [triggers]
 crons = ["* * * * *"]

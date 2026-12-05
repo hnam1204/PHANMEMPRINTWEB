@@ -514,4 +514,18 @@ describe("API trust boundaries", () => {
     const claimA = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: hostA.cookie } });
     expect((await claimA.json()).data.job.id).toBe(jobA);
   });
+
+  it("claims and returns queue overview in one atomic /api/printer/sync call", async () => {
+    const sender = await senderSession();
+    const printer = await printerSession();
+    const jobId = await createJob(sender, printer.code);
+
+    const syncRes = await callApi("/api/printer/sync", { method: "POST", headers: { Cookie: printer.cookie }, body: "{}" });
+    expect(syncRes.status).toBe(200);
+    const syncData = (await syncRes.json()).data as { code: string; claimedJob: { id: string; status: string } | null; jobs: { id: string }[] };
+    expect(syncData.code).toBe(printer.code);
+    expect(syncData.claimedJob?.id).toBe(jobId);
+    expect(syncData.claimedJob?.status).toBe("CLAIMED");
+    expect(syncData.jobs.some((j) => j.id === jobId)).toBe(true);
+  });
 });
