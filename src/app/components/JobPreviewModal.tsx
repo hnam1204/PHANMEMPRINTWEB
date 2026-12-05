@@ -1,5 +1,5 @@
 import { isBrowserPrintable } from "../../shared/magic";
-import { printerSessionId } from "../device";
+import { printerSessionId, supportsInlinePdfIframe } from "../device";
 import { formatBytes, formatPrintSummary, formatTime, type Job, type UserRole } from "../types";
 import { Modal } from "./Modal";
 import { StatusBadge } from "./StatusBadge";
@@ -41,18 +41,30 @@ export function JobPreviewModal({
 
       {canStreamFile ? (
         printable ? (
-          <>
-            <div className={`modal-preview-wrap${job.colorMode === "MONO" ? " is-mono" : ""}`}>
-              {job.contentType.startsWith("image/") ? (
-                <img className="modal-preview-img" src={fileUrl} alt={`Xem bản in ${job.fileName}`} />
-              ) : (
-                <iframe className="modal-preview-frame" src={fileUrl} title={`Xem bản in ${job.fileName}`} />
-              )}
+          job.contentType === "application/pdf" && !supportsInlinePdfIframe() ? (
+            <div className="file-sheet-preview">
+              <span className="file-ext-pill">PDF</span>
+              <strong>{job.fileName}</strong>
+              <p>{formatBytes(job.sizeBytes)} · Trình duyệt di động này mở PDF bằng trình xem riêng của máy.</p>
+              <div className="kiosk-actions">
+                <a className="button button-primary" href={fileUrl} target="_blank" rel="noopener noreferrer">Mở xem PDF</a>
+                <a className="button button-outline" href={downloadUrl} download={job.fileName}>Tải tệp xuống</a>
+              </div>
             </div>
-            <div className="modal-preview-actions">
-              <a className="button button-small button-outline" href={downloadUrl} download={job.fileName}>Tải tệp xuống</a>
-            </div>
-          </>
+          ) : (
+            <>
+              <div className={`modal-preview-wrap${job.colorMode === "MONO" ? " is-mono" : ""}`}>
+                {job.contentType.startsWith("image/") ? (
+                  <img className="modal-preview-img" src={fileUrl} alt={`Xem bản in ${job.fileName}`} />
+                ) : (
+                  <iframe className="modal-preview-frame" src={fileUrl} title={`Xem bản in ${job.fileName}`} />
+                )}
+              </div>
+              <div className="modal-preview-actions">
+                <a className="button button-small button-outline" href={downloadUrl} download={job.fileName}>Tải tệp xuống</a>
+              </div>
+            </>
+          )
         ) : (
           <div className="file-sheet-preview">
             <span className="file-ext-pill">{ext}</span>

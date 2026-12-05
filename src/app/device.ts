@@ -53,3 +53,16 @@ export const printerSessionId = randomId();
 export function deviceIcon(type: Device["deviceType"]): string {
   return type === "mobile" ? "▯" : type === "tablet" ? "▣" : "▤";
 }
+
+export function supportsInlinePdfIframe(): boolean {
+  if (typeof navigator === "undefined") return true;
+  if (/Android/i.test(navigator.userAgent)) return false;
+  if ("pdfViewerEnabled" in navigator && navigator.pdfViewerEnabled === false) return false;
+  return true;
+}
+
+export function isTouchAppleDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+}

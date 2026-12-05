@@ -6,7 +6,7 @@ import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { useHubSocket } from "../realtime";
 import { apiRequest, errorMessage, fileToBase64, formatBytes, type Job, type JobStatus, type PrintSettings } from "../types";
-import { randomId } from "../device";
+import { isTouchAppleDevice, randomId, supportsInlinePdfIframe } from "../device";
 
 type JobFilter = "all" | "active" | "done";
 
@@ -316,11 +316,27 @@ export function Send({
                   <strong>{file.name}</strong>
                   <span>{formatBytes(file.size)} · {paperSize} · {orientation === "PORTRAIT" ? "Khổ dọc" : "Khổ ngang"} · {colorMode === "MONO" ? "Đen trắng" : "Màu"}</span>
                 </div>
-                <button type="button" className="button button-small button-outline" onClick={() => setFile(null)}>Đổi tệp</button>
+                <div className="ctrlp-preview-bar-actions">
+                  {file.type === "application/pdf" && isTouchAppleDevice() && (
+                    <a className="button button-small button-subtle" href={previewUrl} target="_blank" rel="noopener noreferrer">
+                      Mở toàn trang
+                    </a>
+                  )}
+                  <button type="button" className="button button-small button-outline" onClick={() => setFile(null)}>Đổi tệp</button>
+                </div>
               </div>
               <div className="ctrlp-stage">
                 <div className={sheetClass}>
-                  {file.type === "application/pdf" || file.type === "text/plain" || file.type === "text/csv" ? (
+                  {file.type === "application/pdf" && !supportsInlinePdfIframe() ? (
+                    <div className="file-sheet-preview">
+                      <span className="file-ext-pill">PDF</span>
+                      <strong>{file.name}</strong>
+                      <p>{formatBytes(file.size)} · Trình duyệt di động này không xem PDF trực tiếp trong khung.</p>
+                      <a className="button button-small button-primary" href={previewUrl} target="_blank" rel="noopener noreferrer">
+                        Mở xem trước PDF
+                      </a>
+                    </div>
+                  ) : file.type === "application/pdf" || file.type === "text/plain" || file.type === "text/csv" ? (
                     <iframe className="ctrlp-pdf-frame" src={`${previewUrl}#toolbar=0&navpanes=0`} title={`Xem trước ${file.name}`} />
                   ) : file.type.startsWith("image/") && file.type !== "image/svg+xml" ? (
                     <div className="ctrlp-nup-grid">

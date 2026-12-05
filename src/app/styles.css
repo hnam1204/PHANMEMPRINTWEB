@@ -749,6 +749,12 @@ a { color: inherit; text-decoration: none; }
   justify-content: space-between;
   gap: 0.75rem;
 }
+.ctrlp-preview-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
 .ctrlp-preview-meta {
   display: grid;
   gap: 0.15rem;
@@ -899,6 +905,7 @@ a { color: inherit; text-decoration: none; }
 
 @media (max-width: 960px) {
   .ctrlp-shell { grid-template-columns: minmax(0, 1fr); }
+  .ctrlp-empty-preview .file-drop { min-height: 210px; }
 }
 
 /* Jobs List & Badges */
@@ -1609,11 +1616,23 @@ a { color: inherit; text-decoration: none; }
   .role-actions { flex-direction: column; align-items: stretch; }
   .role-actions-main { flex-direction: column; align-items: stretch; }
   .role-topbar { align-items: flex-start; flex-direction: column; }
+  .host-code-actions { width: 100%; }
+  .host-code-actions .button { flex: 1 1 auto; }
+  .ctrlp-stage { min-height: 290px; padding: 0.85rem; }
+  .ctrlp-sheet { min-height: 310px; padding: 0.9rem; }
+  .ctrlp-sheet.is-landscape { min-height: 230px; }
+  .ctrlp-pdf-frame { min-height: 290px; }
+  .current-print-panel { min-height: 320px; }
+  .printer-log { min-height: 180px; }
+  .modal-preview-wrap { height: min(50dvh, 360px); }
   .modal-panel { padding: 1.15rem; }
 }
 
-@media (max-width: 420px) {
+@media (max-width: 480px) {
   .role-page, .single-page { width: min(100% - 1.25rem, 920px); }
+  .ctrlp-row { grid-template-columns: 96px minmax(0, 1fr); gap: 0.5rem; }
+  .sender-connect-controls { width: 100%; }
+  .sender-code-input { flex: 1; min-width: 0; }
   .job-row { grid-template-columns: minmax(0, 1fr); }
   .job-state { grid-column: 1; grid-row: auto; flex-direction: row; align-items: center; }
   .job-details, .job-actions { grid-column: 1; }
