@@ -111,7 +111,18 @@ export function initializeDevice(): Promise<void> {
   return initialization;
 }
 
+export function isNetworkError(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  if (!(error instanceof Error)) return false;
+  const api = error as ApiError;
+  if (api.status !== undefined || api.code !== undefined) return false;
+  return /Failed to fetch|NetworkError|Load failed|ERR_NETWORK/i.test(error.message);
+}
+
 export function errorMessage(error: unknown): string {
+  if (isNetworkError(error)) {
+    return "Mất kết nối mạng tới máy chủ (đổi mạng hoặc bị chặn truy cập mạng). Đang tự thử kết nối lại…";
+  }
   return error instanceof Error ? error.message : "Đã xảy ra lỗi. Vui lòng thử lại.";
 }
 

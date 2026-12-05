@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiRequest } from "./types";
+import { apiRequest, errorMessage, isNetworkError, type ApiError } from "./types";
 afterEach(() => vi.unstubAllGlobals());
 describe("device initialization recovery", () => {
   it("retries a job once after NO_DEVICE, preserving body and idempotency key", async () => {
@@ -19,5 +19,16 @@ describe("device initialization recovery", () => {
   it("does not initialize a device when /api/me reports a blocked cookie", async () => {
     const mock = vi.fn(async () => Response.json({ error: { code: "NO_DEVICE" } }, { status: 401 })); vi.stubGlobal("fetch", mock);
     await expect(apiRequest("/api/me")).rejects.toMatchObject({ code: "NO_DEVICE" }); expect(mock).toHaveBeenCalledTimes(1);
+  });
+  it("classifies transport TypeError as transient network error", () => {
+    const netErr = new TypeError("Failed to fetch");
+    expect(isNetworkError(netErr)).toBe(true);
+    expect(errorMessage(netErr)).toContain("Mất kết nối mạng");
+
+    const serverErr = new Error("Phiên máy chủ đã hết hạn.") as ApiError;
+    serverErr.status = 401;
+    serverErr.code = "UNAUTHORIZED";
+    expect(isNetworkError(serverErr)).toBe(false);
+    expect(errorMessage(serverErr)).toBe("Phiên máy chủ đã hết hạn.");
   });
 });

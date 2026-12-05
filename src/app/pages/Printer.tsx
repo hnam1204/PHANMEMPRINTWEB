@@ -8,7 +8,7 @@ import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 import { copyText, printerSessionId, randomId } from "../device";
 import { useHubSocket } from "../realtime";
-import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, remainingLabel, type Job, type PrintSettings } from "../types";
+import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, isNetworkError, remainingLabel, type Job, type PrintSettings } from "../types";
 
 interface PrinterSyncResponse {
   code: string;
@@ -135,6 +135,10 @@ export function Printer({
         });
       } while (pendingSync.current);
     } catch (cause) {
+      if (isNetworkError(cause)) {
+        setError(errorMessage(cause));
+        return;
+      }
       setReady(false);
       setBusyConflict((cause as { code?: string })?.code === "PRINTER_BUSY");
       setError(errorMessage(cause));
@@ -240,58 +244,79 @@ export function Printer({
 
   useEffect(() => {
     let active = true;
-    if (!registration.current) {
-      registration.current = (async () => {
-        if (typeof BroadcastChannel !== "undefined") {
-          const hasPeer = await new Promise<boolean>((resolve) => {
-            const probe = new BroadcastChannel("etp:printer-tab");
-            let settled = false;
-            const done = (result: boolean) => {
-              if (settled) return;
-              settled = true;
-              window.clearTimeout(timer);
-              probe.close();
-              resolve(result);
-            };
-            const timer = window.setTimeout(() => done(false), 60);
-            probe.onmessage = (event) => {
-              const msg = event.data as { type?: string; from?: string } | null;
-              if (msg?.type === "printer-holder" && msg.from !== printerSessionId) {
-                done(true);
-              }
-            };
-            probe.postMessage({ type: "who-is-printer", from: printerSessionId });
+    let retryTimer: number | null = null;
+
+    const attemptRegister = () => {
+      if (!active) return;
+      if (!registration.current) {
+        registration.current = (async () => {
+          if (typeof BroadcastChannel !== "undefined") {
+            const hasPeer = await new Promise<boolean>((resolve) => {
+              const probe = new BroadcastChannel("etp:printer-tab");
+              let settled = false;
+              const done = (result: boolean) => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timer);
+                probe.close();
+                resolve(result);
+              };
+              const timer = window.setTimeout(() => done(false), 60);
+              probe.onmessage = (event) => {
+                const msg = event.data as { type?: string; from?: string } | null;
+                if (msg?.type === "printer-holder" && msg.from !== printerSessionId) {
+                  done(true);
+                }
+              };
+              probe.postMessage({ type: "who-is-printer", from: printerSessionId });
+            });
+            if (hasPeer) return null;
+          }
+          return apiRequest<{ data: { code: string; idleRotateAt?: number | null } }>("/api/printer/register", {
+            method: "POST",
+            body: JSON.stringify({ session_id: printerSessionId, force: true }),
           });
-          if (hasPeer) return null;
-        }
-        return apiRequest<{ data: { code: string; idleRotateAt?: number | null } }>("/api/printer/register", {
-          method: "POST",
-          body: JSON.stringify({ session_id: printerSessionId, force: true }),
-        });
-      })();
-    }
-    void registration.current
-      .then((res) => {
-        if (!active) return;
-        if (!res) {
-          setBusyConflict(true);
-          setError("Máy chủ này đang mở ở một tab khác.");
-          return;
-        }
-        setHostCode(res.data.code);
-        if (res.data.idleRotateAt !== undefined) setIdleRotateAt(res.data.idleRotateAt ?? null);
-        setBusyConflict(false);
-        setReady(true);
-        tabChannelRef.current?.postMessage({ type: "printer-claimed", from: printerSessionId });
-      })
-      .catch((cause: { code?: string }) => {
-        if (active) {
+        })();
+      }
+      void registration.current
+        .then((res) => {
+          if (!active) return;
+          if (!res) {
+            setBusyConflict(true);
+            setError("Máy chủ này đang mở ở một tab khác.");
+            return;
+          }
+          setHostCode(res.data.code);
+          if (res.data.idleRotateAt !== undefined) setIdleRotateAt(res.data.idleRotateAt ?? null);
+          setBusyConflict(false);
+          setError("");
+          setReady(true);
+          tabChannelRef.current?.postMessage({ type: "printer-claimed", from: printerSessionId });
+        })
+        .catch((cause: { code?: string }) => {
+          if (!active) return;
+          registration.current = null;
           setBusyConflict(cause?.code === "PRINTER_BUSY");
           setError(errorMessage(cause));
-        }
-      });
-    return () => { active = false; };
-  }, []);
+          if (isNetworkError(cause)) {
+            if (retryTimer !== null) window.clearTimeout(retryTimer);
+            retryTimer = window.setTimeout(attemptRegister, 3000);
+          }
+        });
+    };
+
+    const onOnline = () => {
+      if (!readyRef.current) attemptRegister();
+      else void syncQueue();
+    };
+    window.addEventListener("online", onOnline);
+    attemptRegister();
+    return () => {
+      active = false;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [syncQueue]);
 
   useEffect(() => {
     if (!message) return;
@@ -307,11 +332,16 @@ export function Printer({
     const heartbeat = window.setInterval(() => {
       void apiRequest<{ data?: { code?: string } }>("/api/printer/heartbeat", { method: "POST" })
         .then((hb) => {
+          setError("");
           if (hb.data?.code && hostCodeRef.current && hb.data.code !== hostCodeRef.current) {
             void syncQueue();
           }
         })
         .catch((cause) => {
+          if (isNetworkError(cause)) {
+            setError(errorMessage(cause));
+            return;
+          }
           setReady(false);
           setError(errorMessage(cause));
           void onRefreshDevice().catch(() => undefined);
@@ -641,7 +671,16 @@ export function Printer({
         </div>
       </header>
 
-      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      {error && (
+        <div className="notice notice-error" role="alert">
+          <span>{error}</span>
+          {!ready && !busyConflict && (
+            <button type="button" className="button button-small button-outline" disabled={pending} onClick={() => void activate(true)}>
+              Thử kết nối lại
+            </button>
+          )}
+        </div>
+      )}
       {message && <p className="notice notice-success" role="status">{message}</p>}
 
       {ready && hostCode && (
