@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Role } from "./pages/Role";
-import { Settings } from "./pages/Settings";
+import { Send } from "./pages/Send";
 import type { Me } from "./device";
 
 const me: Me = {
@@ -21,7 +21,7 @@ const me: Me = {
   printerSupported: true,
 };
 
-describe("role and settings screens", () => {
+describe("single-page role screens", () => {
   it.each([
     { supported: true, disabled: false, text: "Kết nối máy in Epson" },
     { supported: false, disabled: true, text: "Máy chủ cần mở trên trình duyệt máy tính." },
@@ -33,10 +33,14 @@ describe("role and settings screens", () => {
     expect(html).not.toMatch(/type="(?:text|password)"/);
   });
 
-  it("renders settings read-only without admin links", () => {
-    const html = renderToStaticMarkup(createElement(Settings, { me, role: "sender", onChangeDevice() {} }));
-    expect(html).not.toContain("<input");
+  it("renders sender as a unified single-page screen without sidebar navigation", () => {
+    const html = renderToStaticMarkup(createElement(Send, { hostName: me.device.label, onChangeRole() {} }));
     expect(html).toContain(me.device.label);
+    expect(html).toContain("Đổi vai trò");
+    expect(html).toContain("Hàng đợi &amp; lệnh in");
+    expect(html).not.toContain('href="/queue"');
+    expect(html).not.toContain('href="/history"');
+    expect(html).not.toContain('href="/settings"');
     expect(html).not.toContain('href="/devices"');
   });
 });

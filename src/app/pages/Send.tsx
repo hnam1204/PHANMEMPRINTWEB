@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { subscribeSecondTick } from "../components/Countdown";
 import { FileDrop } from "../components/FileDrop";
 import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
@@ -6,15 +7,24 @@ import { useHubSocket } from "../realtime";
 import { apiRequest, errorMessage, formatBytes, type Job, type JobStatus, type PrintSettings } from "../types";
 import { randomId } from "../device";
 
-async function fileToBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const chunkSize = 49_152;
-  const parts: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    const chunk = bytes.subarray(offset, offset + chunkSize);
-    parts.push(btoa(String.fromCharCode(...chunk)));
-  }
-  return parts.join("");
+type JobFilter = "all" | "active" | "done";
+
+const ACTIVE_STATUSES = new Set<JobStatus>(["QUEUED", "CLAIMED", "PRINTING", "UNCERTAIN"]);
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        reject(new Error("Không thể đọc nội dung tệp."));
+        return;
+      }
+      const comma = reader.result.indexOf(",");
+      resolve(comma >= 0 ? reader.result.slice(comma + 1) : reader.result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Không thể đọc nội dung tệp."));
+    reader.readAsDataURL(file);
+  });
 }
 
 function normalizeHostInput(value: string): string {
@@ -33,7 +43,15 @@ function savedHostCode(initialHostCode: string): string {
   }
 }
 
-export function Send({ hostName, initialHostCode = "" }: { hostName: string; initialHostCode?: string }) {
+export function Send({
+  hostName,
+  initialHostCode = "",
+  onChangeRole,
+}: {
+  hostName: string;
+  initialHostCode?: string;
+  onChangeRole: () => void;
+}) {
   const [hostCode, setHostCode] = useState(() => savedHostCode(initialHostCode));
   const [connectedHost, setConnectedHost] = useState<string | null>(null);
   const [printerReady, setPrinterReady] = useState(false);
@@ -52,10 +70,12 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
   const [scaleMode, setScaleMode] = useState<PrintSettings["scaleMode"]>("default");
   const [scalePercent, setScalePercent] = useState("100");
   const [duplex, setDuplex] = useState<PrintSettings["duplex"]>("one-sided");
-  const [moreOpen, setMoreOpen] = useState(true);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobFilter, setJobFilter] = useState<JobFilter>("all");
   const [previewJob, setPreviewJob] = useState<Job | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -95,15 +115,19 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
   }, [normalizedCode]);
 
   const wsConnected = useHubSocket(
-    normalizedCode.length === 6 && printerReady ? `/api/ws?role=sender&code=${encodeURIComponent(normalizedCode)}` : null,
+    normalizedCode.length === 6 ? `/api/ws?role=sender&code=${encodeURIComponent(normalizedCode)}` : null,
     useCallback((event) => {
       if (event.type === "job:updated" && event.jobId && event.status) {
-        setJobs((prev) => prev.map((job) => (job.id === event.jobId ? { ...job, status: event.status as JobStatus } : job)));
-        void refresh();
+        let found = false;
+        setJobs((prev) => prev.map((job) => {
+          if (job.id !== event.jobId) return job;
+          found = true;
+          return { ...job, status: event.status as JobStatus };
+        }));
+        if (!found) void refresh();
       } else if (event.type === "job:purged" && event.jobId) {
         setJobs((prev) => prev.filter((job) => job.id !== event.jobId));
         setPreviewJob((prev) => (prev && prev.id === event.jobId ? null : prev));
-        void refresh();
       } else if (event.type === "host:status") {
         setPrinterReady(Boolean(event.active));
         if (event.hostName) setConnectedHost(event.hostName);
@@ -112,22 +136,20 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
   );
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      const now = Math.floor(Date.now() / 1000);
+    return subscribeSecondTick((now) => {
       setJobs((prev) => {
         const next = prev.filter((job) => job.expiresAt > now);
         return next.length === prev.length ? prev : next;
       });
       setPreviewJob((prev) => (prev && prev.expiresAt <= now ? null : prev));
-    }, 1000);
-    return () => window.clearInterval(timer);
+    });
   }, []);
 
   useEffect(() => {
     void refresh();
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
-    const intervalMs = wsConnected ? 15_000 : 3000;
+    const intervalMs = wsConnected ? 20_000 : 3000;
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, intervalMs);
     return () => { document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer); };
   }, [refresh, wsConnected]);
@@ -192,7 +214,7 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
       setFile(null);
       attempt.current = null;
       setJobs((prev) => [created.data.job, ...prev.filter((job) => job.id !== created.data.job.id)]);
-      setMessage("Đã gửi lệnh in tới máy chủ. Tệp sẽ tự xóa sau 20 phút.");
+      setMessage("Đã gửi lệnh in tới máy chủ. Tự động xóa sau 20 phút.");
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -200,11 +222,29 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
     }
   }
 
-  const recent = jobs.slice(0, 5);
+  async function cancelJob(id: string) {
+    setCancellingId(id);
+    setError("");
+    try {
+      await apiRequest(`/api/jobs/${id}/cancel`, { method: "POST" });
+      setJobs((prev) => prev.map((job) => (job.id === id ? { ...job, status: "CANCELLED" } : job)));
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setCancellingId(null);
+    }
+  }
+
+  const activeCount = jobs.filter((job) => ACTIVE_STATUSES.has(job.status)).length;
+  const doneCount = jobs.length - activeCount;
+  const visibleJobs = jobFilter === "all"
+    ? jobs
+    : jobs.filter((job) => (jobFilter === "active" ? ACTIVE_STATUSES.has(job.status) : !ACTIVE_STATUSES.has(job.status)));
+
   const statusLabel = normalizedCode.length < 6
     ? "Chưa nhập mã máy chủ"
     : printerReady
-      ? `Đã kết nối: ${connectedHost ?? normalizedCode}`
+      ? `Trực tuyến: ${connectedHost ?? normalizedCode}`
       : connectedHost
         ? `Máy chủ ${connectedHost} đang ngoại tuyến`
         : "Không tìm thấy mã máy chủ";
@@ -219,12 +259,25 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
   ].filter(Boolean).join(" ");
 
   return (
-    <section className="page-content">
-      <header className="page-header">
-        <div><p className="eyebrow">Epson Temp Print</p><h1>Gửi tài liệu in</h1></div>
-        <span className={`connection-pill${printerReady ? " is-ready" : ""}`}>
-          <span className="connection-dot" aria-hidden="true" />{statusLabel}
-        </span>
+    <main className="single-page">
+      <header className="role-topbar">
+        <div className="role-topbar-title">
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7 8V4h10v4M6 17H4.5A1.5 1.5 0 0 1 3 15.5v-5A1.5 1.5 0 0 1 4.5 9h15a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H18" /><rect x="7" y="13.5" width="10" height="6.5" rx="1" /></svg>
+          </span>
+          <div>
+            <p className="eyebrow">Epson Temp Print · Máy con</p>
+            <h1>Gửi & theo dõi lệnh in</h1>
+            <p className="topbar-meta">{hostName}</p>
+          </div>
+        </div>
+        <div className="role-topbar-actions">
+          <span className={`connection-pill${printerReady ? " is-ready" : ""}`}>
+            <span className="connection-dot" aria-hidden="true" />
+            {statusLabel}{normalizedCode.length === 6 ? (wsConnected ? " · Realtime" : " · Polling") : ""}
+          </span>
+          <button type="button" className="button button-small button-subtle" onClick={onChangeRole}>Đổi vai trò</button>
+        </div>
       </header>
 
       {error && <p className="notice notice-error" role="alert">{error}</p>}
@@ -235,7 +288,7 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
           {!file || !previewUrl ? (
             <div className="ctrlp-empty-preview">
               <FileDrop file={file} onFileChange={setFile} />
-              <p className="form-footnote">Chọn tài liệu để xem trước khổ giấy, bố cục, lề và chế độ màu như Ctrl+P.</p>
+              <p className="form-footnote">Chọn PDF, JPG hoặc PNG để xem trước khổ giấy, lề, bố cục và chế độ màu.</p>
             </div>
           ) : (
             <>
@@ -267,7 +320,7 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
 
         <form className="panel ctrlp-sidebar" onSubmit={(event) => void submit(event)}>
           <div className="panel-heading">
-            <h2>In</h2>
+            <h2>Thiết lập in</h2>
             <span className="ctrlp-summary-tag">{copies} bản · {paperSize}</span>
           </div>
 
@@ -409,26 +462,66 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
               {pending ? "Đang gửi…" : "Gửi in"}
             </button>
             <button className="button button-outline" type="button" disabled={!file || pending} onClick={() => setFile(null)}>
-              Huỷ
+              Huỷ tệp
             </button>
           </div>
-          <p className="form-footnote">Tệp tự xóa sau 20 phút · Máy gửi: {hostName}</p>
+          <p className="form-footnote">Tự động xóa sạch khỏi hệ thống sau 20 phút.</p>
         </form>
       </div>
 
-      <section className="panel recent-panel ctrlp-recent" aria-labelledby="recent-heading">
-        <div className="panel-heading"><h2 id="recent-heading">Lệnh in gần đây</h2></div>
-        {recent.length === 0 ? (
-          <p className="empty-state">Chưa có lệnh in. Nhập mã máy chủ và chọn một tệp để bắt đầu.</p>
+      <section className="panel recent-panel ctrlp-recent" aria-labelledby="jobs-heading">
+        <div className="panel-heading panel-heading-wrap">
+          <div>
+            <h2 id="jobs-heading">Hàng đợi & lệnh in ({jobs.length})</h2>
+          </div>
+          <div className="filter-tabs" role="tablist" aria-label="Lọc trạng thái lệnh in">
+            <button type="button" role="tab" aria-selected={jobFilter === "all"} className={`filter-tab${jobFilter === "all" ? " is-active" : ""}`} onClick={() => setJobFilter("all")}>
+              Tất cả ({jobs.length})
+            </button>
+            <button type="button" role="tab" aria-selected={jobFilter === "active"} className={`filter-tab${jobFilter === "active" ? " is-active" : ""}`} onClick={() => setJobFilter("active")}>
+              Đang xử lý ({activeCount})
+            </button>
+            <button type="button" role="tab" aria-selected={jobFilter === "done"} className={`filter-tab${jobFilter === "done" ? " is-active" : ""}`} onClick={() => setJobFilter("done")}>
+              Hoàn tất ({doneCount})
+            </button>
+            <button type="button" className="button button-small button-subtle" onClick={() => void refresh()}>
+              Làm mới
+            </button>
+          </div>
+        </div>
+        {visibleJobs.length === 0 ? (
+          <p className="empty-state">
+            {jobs.length === 0
+              ? "Chưa có lệnh in nào trong 20 phút gần đây."
+              : "Không có lệnh in phù hợp bộ lọc này."}
+          </p>
         ) : (
-          <div className="job-list">{recent.map((job) => <JobRow
-            key={job.id}
-            job={job}
-            actions={<button type="button" className="button button-small button-outline" onClick={() => setPreviewJob(job)}>Xem bản in</button>}
-          />)}</div>
+          <div className="job-list">
+            {visibleJobs.map((job) => (
+              <JobRow
+                key={job.id}
+                job={job}
+                actions={(
+                  <div className="job-action-group">
+                    <button type="button" className="button button-small button-outline" onClick={() => setPreviewJob(job)}>Xem bản in</button>
+                    {job.status === "QUEUED" && (
+                      <button
+                        type="button"
+                        className="button button-small button-danger"
+                        disabled={cancellingId === job.id}
+                        onClick={() => void cancelJob(job.id)}
+                      >
+                        {cancellingId === job.id ? "Đang hủy…" : "Hủy lệnh"}
+                      </button>
+                    )}
+                  </div>
+                )}
+              />
+            ))}
+          </div>
         )}
       </section>
       {previewJob && <JobPreviewModal job={previewJob} role="sender" onClose={() => setPreviewJob(null)} />}
-    </section>
+    </main>
   );
 }

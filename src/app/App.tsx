@@ -1,14 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
-import { Layout } from "./components/Layout";
-import { PrinterGate } from "./components/PrinterGate";
 import { Role } from "./pages/Role";
-import { Send } from "./pages/Send";
-import { copyText, takeHostCode, takePairCode, type Me } from "./device";
+import { copyText, printerAvailability, takeHostCode, takePairCode, type Me } from "./device";
 import { apiRequest, initializeDevice, errorMessage, type ApiError, type UserRole } from "./types";
 
+const Send = lazy(() => import("./pages/Send").then((module) => ({ default: module.Send })));
 const Printer = lazy(() => import("./pages/Printer").then((module) => ({ default: module.Printer })));
-const JobsPage = lazy(() => import("./pages/Jobs").then((module) => ({ default: module.JobsPage })));
-const Settings = lazy(() => import("./pages/Settings").then((module) => ({ default: module.Settings })));
 
 takePairCode(window.location, window.history);
 const initialHostCode = takeHostCode(window.location);
@@ -44,23 +40,37 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
-  const reload = useCallback(async () => { const result = await apiRequest<{ data: Me }>("/api/me"); setMe(result.data); }, []);
+
+  const reload = useCallback(async () => {
+    const result = await apiRequest<{ data: Me }>("/api/me");
+    setMe(result.data);
+  }, []);
+
   const boot = useCallback(async () => {
-    setLoading(true); setError("");
+    setLoading(true);
+    setError("");
     try {
       await initializeDevice();
-      try { await reload(); } catch (cause) {
-        if ((cause as ApiError).code === "NO_DEVICE") throw new Error("COOKIES_BLOCKED: Hãy bật cookie cho website rồi thử lại.");
+      try {
+        await reload();
+      } catch (cause) {
+        if ((cause as ApiError).code === "NO_DEVICE") {
+          throw new Error("COOKIES_BLOCKED: Hãy bật cookie cho website rồi thử lại.");
+        }
         throw cause;
       }
-    } catch (cause) { setError(errorMessage(cause)); } finally { setLoading(false); }
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setLoading(false);
+    }
   }, [reload]);
 
   useEffect(() => {
     void boot();
-    const listener = () => setPath(window.location.pathname);
-    window.addEventListener("popstate", listener);
-    return () => window.removeEventListener("popstate", listener);
+    const onPopState = () => setPath(window.location.pathname);
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, [boot]);
 
   useEffect(() => {
@@ -75,55 +85,104 @@ export function App() {
     };
   }, [reload]);
 
-  const navigate = useCallback((destination: string) => {
+  const selectRole = useCallback((next: UserRole) => {
+    try { sessionStorage.setItem("etp:role", next); } catch { /* Optional session storage. */ }
+    const destination = next === "sender" ? "/gui" : "/in";
     window.history.pushState(null, "", destination);
+    setRole(next);
     setPath(destination);
   }, []);
 
-  const selectRole = useCallback((next: UserRole) => {
-    try { sessionStorage.setItem("etp:role", next); } catch { /* Optional session storage. */ }
-    setRole(next);
-    navigate(next === "sender" ? "/gui" : "/in");
-  }, [navigate]);
-
   const changeRole = useCallback(() => {
     try { sessionStorage.removeItem("etp:role"); } catch { /* Optional session storage. */ }
+    window.history.pushState(null, "", "/");
     setRole(null);
-    navigate("/");
-  }, [navigate]);
+    setPath("/");
+  }, []);
 
   useEffect(() => {
-    if (path !== "/" && !role) {
-      window.history.replaceState(null, "", "/");
-      setPath("/");
+    if (!role) {
+      if (path !== "/") {
+        window.history.replaceState(null, "", "/");
+        setPath("/");
+      }
       return;
     }
-    if (path === "/in" && role !== "printer") {
-      window.history.replaceState(null, "", "/");
-      setPath("/");
-      return;
-    }
-    if (path === "/gui" && role !== "sender") {
-      window.history.replaceState(null, "", "/");
-      setPath("/");
+    const target = role === "sender" ? "/gui" : "/in";
+    if (path !== "/" && path !== target) {
+      window.history.replaceState(null, "", target);
+      setPath(target);
     }
   }, [path, role]);
 
-  if (loading) return <main className="role-page" aria-busy="true" aria-label="Đang nhận diện thiết bị"><div className="skeleton skeleton-heading" /><div className="skeleton" /><div className="skeleton skeleton-card" /><p role="status">Đang nhận diện thiết bị…</p></main>;
-  if (error || !me) return <main className="role-page"><h1>Không thể khởi tạo thiết bị</h1><p role="alert" className="notice notice-error">{error}</p><button className="button button-primary" onClick={() => void boot()}>Thử lại</button></main>;
-  const banner = me.inApp && <aside className="notice notice-warning in-app" role="alert">Bạn đang mở trong ứng dụng. Việc chọn file có thể lỗi. Hãy mở bằng Chrome hoặc Safari. <button className="button button-subtle" onClick={() => void copyText(window.location.origin + window.location.pathname).then(() => setCopied("Đã sao chép liên kết")).catch(cause => setCopied(errorMessage(cause)))}>Sao chép liên kết</button><span role="status">{copied}</span></aside>;
+  if (loading) {
+    return (
+      <main className="role-page" aria-busy="true" aria-label="Đang nhận diện thiết bị">
+        <div className="skeleton skeleton-heading" />
+        <div className="skeleton" />
+        <div className="skeleton skeleton-card" />
+        <p role="status">Đang nhận diện thiết bị…</p>
+      </main>
+    );
+  }
 
-  if (path === "/" || !role || (path === "/in" && role !== "printer") || (path === "/gui" && role !== "sender")) {
+  if (error || !me) {
+    return (
+      <main className="role-page">
+        <h1>Không thể khởi tạo thiết bị</h1>
+        <p role="alert" className="notice notice-error">{error}</p>
+        <button className="button button-primary" onClick={() => void boot()}>Thử lại</button>
+      </main>
+    );
+  }
+
+  const banner = me.inApp && (
+    <aside className="notice notice-warning in-app" role="alert">
+      Bạn đang mở trong ứng dụng. Việc chọn file có thể lỗi. Hãy mở bằng Chrome hoặc Safari.{" "}
+      <button
+        className="button button-subtle"
+        onClick={() => void copyText(window.location.origin + window.location.pathname)
+          .then(() => setCopied("Đã sao chép liên kết"))
+          .catch((cause) => setCopied(errorMessage(cause)))}
+      >
+        Sao chép liên kết
+      </button>
+      <span role="status">{copied}</span>
+    </aside>
+  );
+
+  if (path === "/" || !role) {
     return <>{banner}<Role me={me} previous={initialHostCode ? "sender" : role} onSelect={selectRole} /></>;
   }
 
-  const pageFallback = <section className="page-content" aria-busy="true"><div className="skeleton skeleton-card" /></section>;
-  if (path === "/in") {
-    return <>{banner}<PrinterGate me={me}><Suspense fallback={pageFallback}><Printer hostName={me.device.label} onChangeDevice={changeRole} onRefreshDevice={reload} /></Suspense></PrinterGate></>;
+  if (role === "printer" && printerAvailability(me) !== "available") {
+    return (
+      <>
+        {banner}
+        <main className="role-page">
+          <h1>Không hỗ trợ máy chủ</h1>
+          <p className="notice notice-warning" role="alert">Máy chủ cần mở trên trình duyệt máy tính.</p>
+          <button className="button button-outline" onClick={changeRole}>Về chọn vai trò</button>
+        </main>
+      </>
+    );
   }
-  return <>{banner}<Layout role={role} hostName={me.device.label} activePath={path} onNavigate={navigate}>
-    <Suspense fallback={pageFallback}>
-      {path === "/gui" ? <Send hostName={me.device.label} initialHostCode={initialHostCode} /> : path === "/queue" || path === "/history" ? <JobsPage mode={path === "/queue" ? "queue" : "history"} role={role} /> : path === "/settings" ? <Settings me={me} role={role} onChangeDevice={changeRole} /> : <section><h1>Không tìm thấy trang</h1><a href="/">Chọn vai trò</a></section>}
-    </Suspense>
-  </Layout></>;
+
+  const pageFallback = (
+    <main className="single-page" aria-busy="true">
+      <div className="skeleton skeleton-heading" />
+      <div className="skeleton skeleton-card" />
+    </main>
+  );
+
+  return (
+    <>
+      {banner}
+      <Suspense fallback={pageFallback}>
+        {role === "printer"
+          ? <Printer hostName={me.device.label} onChangeDevice={changeRole} onRefreshDevice={reload} />
+          : <Send hostName={me.device.label} initialHostCode={initialHostCode} onChangeRole={changeRole} />}
+      </Suspense>
+    </>
+  );
 }

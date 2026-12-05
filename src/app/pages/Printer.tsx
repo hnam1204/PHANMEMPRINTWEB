@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiRequest, errorMessage, formatPrintSummary, formatTime, type Job } from "../types";
-import { copyText, printerSessionId } from "../device";
-import { useHubSocket } from "../realtime";
+import { subscribeSecondTick } from "../components/Countdown";
 import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
+import { copyText, printerSessionId } from "../device";
+import { useHubSocket } from "../realtime";
+import { apiRequest, errorMessage, formatPrintSummary, formatTime, type Job } from "../types";
 
 interface PrinterSyncResponse {
   code: string;
@@ -31,7 +32,8 @@ interface NavigatorWithUsb extends Navigator {
   };
 }
 
-const terminal = new Set(["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
+type PrinterJobFilter = "active" | "all";
+const TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -75,6 +77,8 @@ export function Printer({
   const [ready, setReady] = useState(false);
   const [hostCode, setHostCode] = useState("");
   const [overview, setOverview] = useState<PrinterSyncResponse | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [jobFilter, setJobFilter] = useState<PrinterJobFilter>("active");
   const [previewJob, setPreviewJob] = useState<Job | null>(null);
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [documentLoaded, setDocumentLoaded] = useState(false);
@@ -120,6 +124,7 @@ export function Printer({
         const response = await apiRequest<{ data: PrinterSyncResponse }>("/api/printer/sync", { method: "POST" });
         const data = response.data;
         setOverview(data);
+        setLastSyncedAt(Math.floor(Date.now() / 1000));
         if (data.code) setHostCode(data.code);
         setReady(true);
         setBusyConflict(false);
@@ -170,8 +175,7 @@ export function Printer({
   );
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      const now = Math.floor(Date.now() / 1000);
+    return subscribeSecondTick((now) => {
       if (printingJobRef.current && printingJobRef.current.expiresAt <= now) {
         printingJobRef.current = null;
       }
@@ -188,8 +192,7 @@ export function Printer({
         const jobs = prev.jobs.filter((job) => job.expiresAt > now);
         return jobs.length === prev.jobs.length ? prev : { ...prev, jobs };
       });
-    }, 1000);
-    return () => window.clearInterval(timer);
+    });
   }, []);
 
   useEffect(() => {
@@ -220,7 +223,7 @@ export function Printer({
   useEffect(() => {
     if (!ready) return;
     void syncQueue();
-    const intervalMs = wsConnected ? 15_000 : 1500;
+    const intervalMs = wsConnected ? 25_000 : 1500;
     const poller = window.setInterval(() => void syncQueue(), intervalMs);
     const heartbeat = window.setInterval(() => {
       void apiRequest("/api/printer/heartbeat", { method: "POST" }).catch((cause) => {
@@ -236,7 +239,6 @@ export function Printer({
     try {
       await apiRequest(`/api/printer/jobs/${job.id}/status`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "COMPLETED" }),
       });
       printingJobRef.current = null;
@@ -415,7 +417,6 @@ export function Printer({
     try {
       await apiRequest(`/api/printer/jobs/${currentJob.id}/status`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
       printingJobRef.current = null;
@@ -436,7 +437,6 @@ export function Printer({
     try {
       await apiRequest(`/api/printer/jobs/${jobId}/status`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
       setMessage(status === "COMPLETED" ? "Đã xác nhận lệnh mơ hồ được in xong." : "Đã xác nhận lệnh mơ hồ chưa in được.");
@@ -448,19 +448,26 @@ export function Printer({
     }
   }
 
-  const activeJobs = overview?.jobs.filter((job) => !terminal.has(job.status)) ?? [];
+  const allJobs = overview?.jobs ?? [];
+  const activeJobs = allJobs.filter((job) => !TERMINAL_STATUSES.has(job.status));
+  const listedJobs = jobFilter === "active" ? activeJobs : allJobs;
   const formattedCode = hostCode ? `${hostCode.slice(0, 3)} ${hostCode.slice(3)}` : "------";
   const senderLink = hostCode ? `${window.location.origin}/gui?host=${hostCode}` : "";
 
   return (
-    <main className="printer-page">
-      <header className="printer-header">
-        <div>
-          <p className="eyebrow">Epson Temp Print</p>
-          <h1>Máy chủ – chế độ nhận lệnh in</h1>
-          <p className="printer-host">{hostName}{printerLabel ? ` · Máy in: ${printerLabel}` : ""}</p>
+    <main className="single-page">
+      <header className="role-topbar">
+        <div className="role-topbar-title">
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7 8V4h10v4M6 17H4.5A1.5 1.5 0 0 1 3 15.5v-5A1.5 1.5 0 0 1 4.5 9h15a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H18" /><rect x="7" y="13.5" width="10" height="6.5" rx="1" /></svg>
+          </span>
+          <div>
+            <p className="eyebrow">Epson Temp Print · Máy chủ</p>
+            <h1>Máy chủ nhận lệnh in</h1>
+            <p className="topbar-meta">{hostName}{printerLabel ? ` · ${printerLabel}` : ""}</p>
+          </div>
         </div>
-        <div className="printer-header-actions">
+        <div className="role-topbar-actions">
           <button
             type="button"
             className={`button button-small auto-mode-btn${autoPrint ? " is-on" : ""}`}
@@ -474,7 +481,7 @@ export function Printer({
             <span className="connection-dot" aria-hidden="true" />
             {ready ? (wsConnected ? "Realtime trực tuyến" : "Đang hoạt động") : "Chưa hoạt động"}
           </span>
-          <button className="button button-small button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
+          <button type="button" className="button button-small button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
         </div>
       </header>
 
@@ -486,12 +493,12 @@ export function Printer({
           <div className="host-code-main">
             <span className="eyebrow">Mã máy chủ cho máy con nhập</span>
             <strong className="host-code-value" aria-label={`Mã máy chủ ${hostCode}`}>{formattedCode}</strong>
-            <p>Khách mở web chọn <strong>Máy con</strong> rồi nhập mã này để gửi tài liệu vào máy in.</p>
+            <p>Máy con mở trang gửi và nhập mã này để đẩy lệnh trực tiếp vào máy in. Dữ liệu tự xóa sau 20 phút.</p>
           </div>
           <div className="host-code-actions">
-            <button className="button button-primary" disabled={pending} onClick={() => void copyValue(hostCode, "Đã sao chép mã máy chủ.")}>Sao chép mã</button>
-            <button className="button button-outline" disabled={pending} onClick={() => void copyValue(senderLink, "Đã sao chép liên kết cho máy con.")}>Sao chép link máy con</button>
-            <button className="button button-subtle" disabled={pending} onClick={() => void rotateCode()}>Đổi mã mới</button>
+            <button type="button" className="button button-primary" disabled={pending} onClick={() => void copyValue(hostCode, "Đã sao chép mã máy chủ.")}>Sao chép mã</button>
+            <button type="button" className="button button-outline" disabled={pending} onClick={() => void copyValue(senderLink, "Đã sao chép liên kết cho máy con.")}>Sao chép link máy con</button>
+            <button type="button" className="button button-subtle" disabled={pending} onClick={() => void rotateCode()}>Đổi mã mới</button>
           </div>
         </section>
       )}
@@ -503,14 +510,14 @@ export function Printer({
             ? "Có thể tab trước vừa đóng hoặc trình duyệt vừa tải lại. Nếu chỉ có tab này đang mở, bấm nút bên dưới để nhận lại quyền ngay."
             : "Giữ cửa sổ này mở để nhận lệnh in từ máy con. Chỉ một tab trên máy tính này được giữ khóa."}</p>
           {busyConflict && (
-            <button className="button button-primary" disabled={pending} onClick={() => void activate(true)}>
+            <button type="button" className="button button-primary" disabled={pending} onClick={() => void activate(true)}>
               {pending ? "Đang kết nối…" : "Nhận lại quyền máy chủ ngay"}
             </button>
           )}
-          <button className={`button ${busyConflict ? "button-outline" : "button-primary"}`} disabled={pending} onClick={() => void activate(false)}>
+          <button type="button" className={`button ${busyConflict ? "button-outline" : "button-primary"}`} disabled={pending} onClick={() => void activate(false)}>
             {pending ? "Đang kết nối…" : "Thử lại kết nối"}
           </button>
-          <button className="button button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
+          <button type="button" className="button button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
         </section>
       )}
 
@@ -542,10 +549,10 @@ export function Printer({
                   {!documentLoaded && <p className="frame-loading" role="status">Đang tải tài liệu…</p>}
                 </div>
                 <div className="print-actions">
-                  <button className="button button-primary" disabled={!documentLoaded || pending || currentJob.status !== "CLAIMED"} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
-                  <button className="button button-subtle" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("UNCERTAIN")}>Không chắc kết quả</button>
-                  <button className="button button-danger" disabled={pending} onClick={() => void updateStatus("FAILED")}>Đánh dấu không in được</button>
-                  <button className="button button-outline" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("COMPLETED")}>Xác nhận đã in xong</button>
+                  <button type="button" className="button button-primary" disabled={!documentLoaded || pending || currentJob.status !== "CLAIMED"} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
+                  <button type="button" className="button button-subtle" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("UNCERTAIN")}>Không chắc kết quả</button>
+                  <button type="button" className="button button-danger" disabled={pending} onClick={() => void updateStatus("FAILED")}>Đánh dấu không in được</button>
+                  <button type="button" className="button button-outline" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("COMPLETED")}>Xác nhận đã in xong</button>
                 </div>
                 <p className="form-footnote">Chỉ xác nhận hoàn thành sau khi đã kiểm tra giấy in thực tế.</p>
               </>
@@ -557,46 +564,25 @@ export function Printer({
               <div className="stat-item"><span>Đang chờ</span><strong>{overview?.queued ?? 0}</strong></div>
               <div className="stat-item"><span>Hoàn thành hôm nay</span><strong>{overview?.completedToday ?? 0}</strong></div>
               <div className="stat-item"><span>Cần kiểm tra</span><strong className={overview?.attention ? "stat-warning" : ""}>{overview?.attention ?? 0}</strong></div>
-              <div className="stat-item"><span>Đồng bộ lệnh</span><strong className="stat-small">{wsConnected ? "Tức thời (WebSocket)" : "Dự phòng mỗi 1,5 giây"}</strong></div>
+              <div className="stat-item"><span>Đồng bộ</span><strong className="stat-small">{wsConnected ? "WebSocket tức thời" : "Dự phòng 1,5 giây"}</strong></div>
             </section>
 
-            <section className="panel kiosk-card" aria-label="Máy in của thiết bị hiện tại">
-              <div className="panel-heading">
-                <h2>Máy in trên thiết bị này</h2>
-                <span className={`badge`}>{standalone ? "Chế độ App/Kiosk" : "Tab thường"}</span>
-              </div>
-              <div className="field-stack">
-                <label htmlFor="local-printer-name">Tên máy in đang dùng (mặc định của Windows)</label>
-                <input
-                  id="local-printer-name"
-                  type="text"
-                  placeholder="VD: EPSON L3210 Series (Default Windows)"
-                  value={printerLabel}
-                  onChange={(e) => savePrinterLabel(e.currentTarget.value)}
-                />
-              </div>
-              {usbPrinters.length > 0 && (
-                <p className="kiosk-detected">USB Epson đã nhận: <strong>{usbPrinters.join(", ")}</strong></p>
-              )}
-              <div className="kiosk-actions">
-                {usbSupported && (
-                  <button type="button" className="button button-small button-outline" onClick={() => void scanUsbEpson()}>
-                    Nhận diện Epson USB
+            <section className="panel printer-log" aria-labelledby="printer-jobs-heading">
+              <div className="panel-heading panel-heading-wrap">
+                <h2 id="printer-jobs-heading">Hàng đợi & nhật ký ({allJobs.length})</h2>
+                <div className="filter-tabs" role="tablist" aria-label="Lọc lệnh trên máy chủ">
+                  <button type="button" role="tab" aria-selected={jobFilter === "active"} className={`filter-tab${jobFilter === "active" ? " is-active" : ""}`} onClick={() => setJobFilter("active")}>
+                    Đang xử lý ({activeJobs.length})
                   </button>
-                )}
-                <button type="button" className="button button-small button-primary" onClick={downloadKioskLauncher}>
-                  Tải file mở In Tự Động (.bat)
-                </button>
+                  <button type="button" role="tab" aria-selected={jobFilter === "all"} className={`filter-tab${jobFilter === "all" ? " is-active" : ""}`} onClick={() => setJobFilter("all")}>
+                    Tất cả ({allJobs.length})
+                  </button>
+                </div>
               </div>
-              <p className="kiosk-note">
-                Do bảo mật trình duyệt không tự đọc danh sách máy in Windows. Đặt Epson làm <strong>máy in mặc định</strong> trên Windows rồi chạy file <code>.bat</code> trên để bỏ qua hoàn toàn hộp thoại chọn máy in thủ công.
-              </p>
-            </section>
-
-            <section className="panel printer-log">
-              <div className="panel-heading"><h2>Nhật ký gần đây</h2></div>
-              {activeJobs.length === 0 ? <p className="empty-state">Chưa có lệnh in.</p> : (
-                <div className="job-list">{activeJobs.slice(0, 6).map((job) => <JobRow
+              {listedJobs.length === 0 ? (
+                <p className="empty-state">{jobFilter === "active" ? "Không có lệnh đang chờ xử lý." : "Chưa có lệnh in trong 20 phút gần đây."}</p>
+              ) : (
+                <div className="job-list">{listedJobs.map((job) => <JobRow
                   key={job.id}
                   job={job}
                   actions={(
@@ -604,8 +590,8 @@ export function Printer({
                       <button type="button" className="button button-small button-subtle" onClick={() => setPreviewJob(job)}>Xem bản in</button>
                       {job.status === "UNCERTAIN" && (
                         <>
-                          <button className="button button-small button-outline" disabled={pending} onClick={() => void resolveUncertain(job.id, "COMPLETED")}>Xác nhận đã in</button>
-                          <button className="button button-small button-danger" disabled={pending} onClick={() => void resolveUncertain(job.id, "FAILED")}>Xác nhận chưa in</button>
+                          <button type="button" className="button button-small button-outline" disabled={pending} onClick={() => void resolveUncertain(job.id, "COMPLETED")}>Xác nhận đã in</button>
+                          <button type="button" className="button button-small button-danger" disabled={pending} onClick={() => void resolveUncertain(job.id, "FAILED")}>Xác nhận chưa in</button>
                         </>
                       )}
                     </div>
@@ -613,11 +599,44 @@ export function Printer({
                 />)}</div>
               )}
             </section>
-            <aside className="printer-reminder">
-              <h2>Để máy chủ luôn nhận lệnh</h2>
-              <ul><li>Giữ cửa sổ này mở</li><li>Đảm bảo máy tính không ngủ</li><li>Máy in bật và có giấy</li><li>Kiểm tra bản in trước khi xác nhận</li></ul>
-            </aside>
-            <p className="printer-time">Cập nhật gần nhất: {overview ? formatTime(Math.floor(Date.now() / 1000)) : "Đang kết nối…"}</p>
+
+            <details className="panel kiosk-card kiosk-details">
+              <summary className="kiosk-summary">
+                <span>Máy in & chế độ in tự động ({standalone ? "App/Kiosk" : "Tab thường"})</span>
+              </summary>
+              <div className="kiosk-details-body">
+                <div className="field-stack">
+                  <label htmlFor="local-printer-name">Tên máy in đang dùng (mặc định của Windows)</label>
+                  <input
+                    id="local-printer-name"
+                    type="text"
+                    placeholder="VD: EPSON L3210 Series (Default Windows)"
+                    value={printerLabel}
+                    onChange={(e) => savePrinterLabel(e.currentTarget.value)}
+                  />
+                </div>
+                {usbPrinters.length > 0 && (
+                  <p className="kiosk-detected">USB Epson đã nhận: <strong>{usbPrinters.join(", ")}</strong></p>
+                )}
+                <div className="kiosk-actions">
+                  {usbSupported && (
+                    <button type="button" className="button button-small button-outline" onClick={() => void scanUsbEpson()}>
+                      Nhận diện Epson USB
+                    </button>
+                  )}
+                  <button type="button" className="button button-small button-primary" onClick={downloadKioskLauncher}>
+                    Tải file mở In Tự Động (.bat)
+                  </button>
+                </div>
+                <p className="kiosk-note">
+                  Đặt Epson làm <strong>máy in mặc định</strong> trên Windows rồi chạy file <code>.bat</code> trên để bỏ qua hộp thoại chọn máy in thủ công. Giữ tab mở và tắt ngủ màn hình khi trực máy in.
+                </p>
+              </div>
+            </details>
+
+            <p className="printer-time">
+              Cập nhật gần nhất: {lastSyncedAt ? formatTime(lastSyncedAt) : "Đang kết nối…"}
+            </p>
           </div>
         </div>
       )}

@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { remainingLabel } from "../types";
 
-const listeners = new Set<() => void>();
+const listeners = new Set<(now: number) => void>();
 let ticker: number | null = null;
 
-function subscribeSecondTick(listener: () => void): () => void {
+export function subscribeSecondTick(listener: (now: number) => void): () => void {
   listeners.add(listener);
   if (ticker === null) {
     ticker = window.setInterval(() => {
-      for (const callback of listeners) callback();
+      const now = Math.floor(Date.now() / 1000);
+      for (const callback of listeners) callback(now);
     }, 1000);
   }
   return () => {
