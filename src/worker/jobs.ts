@@ -4,6 +4,7 @@ import { errorResponse, jsonResponse } from "./http";
 import { hashToken, newId } from "./security";
 import { transitionJob } from "./state";
 import { JOB_TTL_SECONDS, type Env, type JobRow, type DevicePrincipal } from "./types";
+import { getFileStorage, type FileStorage } from "./file-storage";
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const JOB_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -76,10 +77,65 @@ function parseOptions(form: Record<string, unknown>): PrintOptions | null {
   return { copies, paperSize, orientation, colorMode };
 }
 
+const BASE64_TABLE = (() => {
+  const table = new Int8Array(128).fill(-1);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let index = 0; index < alphabet.length; index += 1) {
+    table[alphabet.charCodeAt(index)] = index;
+  }
+  return table;
+})();
+
+function decodeBase64Bytes(input: string): Uint8Array | "too-large" | null {
+  let cleanLength = 0;
+  let padding = 0;
+  let seenPadding = false;
+  for (let index = 0; index < input.length; index += 1) {
+    const code = input.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 10 || code === 12 || code === 13) continue;
+    if (code === 61) {
+      seenPadding = true;
+      padding += 1;
+      if (padding > 2) return null;
+      cleanLength += 1;
+      continue;
+    }
+    if (seenPadding || code >= 128 || BASE64_TABLE[code] < 0) return null;
+    cleanLength += 1;
+  }
+  if (cleanLength === 0) return new Uint8Array(0);
+  const remainder = cleanLength % 4;
+  if (remainder === 1) return null;
+  if (padding > 0 && remainder !== 0) return null;
+
+  const outputLength = padding > 0
+    ? (cleanLength / 4) * 3 - padding
+    : Math.floor(cleanLength / 4) * 3 + (remainder === 2 ? 1 : remainder === 3 ? 2 : 0);
+  if (outputLength > MAX_FILE_BYTES) return "too-large";
+
+  const output = new Uint8Array(outputLength);
+  let outIndex = 0;
+  let buffer = 0;
+  let bits = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    const code = input.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 10 || code === 12 || code === 13 || code === 61) continue;
+    buffer = (buffer << 6) | BASE64_TABLE[code];
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      output[outIndex] = (buffer >> bits) & 0xff;
+      outIndex += 1;
+    }
+  }
+  return output;
+}
+
 async function digestHex(bytes: Uint8Array): Promise<string> {
-  const ownedBytes = new Uint8Array(bytes.byteLength);
-  ownedBytes.set(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", ownedBytes.buffer);
+  const input = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? (bytes.buffer as ArrayBuffer)
+    : bytes.slice().buffer;
+  const digest = await crypto.subtle.digest("SHA-256", input);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -93,7 +149,7 @@ async function readUpload(request: Request): Promise<Record<string, unknown> | "
   if (!request.body) return null;
   const reader = request.body.getReader();
   const decoder = new TextDecoder();
-  let text = "";
+  const parts: string[] = [];
   let size = 0;
   try {
     for (;;) {
@@ -104,9 +160,11 @@ async function readUpload(request: Request): Promise<Record<string, unknown> | "
         await reader.cancel();
         return "too-large";
       }
-      text += decoder.decode(part.value, { stream: true });
+      parts.push(decoder.decode(part.value, { stream: true }));
     }
-    text += decoder.decode();
+    parts.push(decoder.decode());
+    const text = parts.join("");
+    parts.length = 0;
     const value: unknown = JSON.parse(text);
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
   } catch { return null; }
@@ -139,15 +197,14 @@ export async function createJob(
   if (!options || typeof form.fileName !== "string" || form.fileName.length > 512 || typeof form.fileBase64 !== "string") {
     return errorResponse("INVALID_REQUEST", "Tệp hoặc tùy chọn in không hợp lệ.", 422);
   }
-  if (form.fileBase64.length > Math.ceil(MAX_FILE_BYTES / 3) * 4) return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
-  let bytes: Uint8Array;
-  try {
-    const binary = atob(form.fileBase64);
-    bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  } catch { return errorResponse("INVALID_REQUEST", "Nội dung tệp không hợp lệ.", 422); }
+  if (form.fileBase64.length > Math.ceil(MAX_FILE_BYTES / 3) * 4 + 256) {
+    return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
+  }
+  const bytes = decodeBase64Bytes(form.fileBase64);
+  form.fileBase64 = "";
+  if (bytes === "too-large") return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
+  if (!bytes) return errorResponse("INVALID_REQUEST", "Nội dung tệp không hợp lệ.", 422);
   if (!bytes.length) return errorResponse("EMPTY_FILE", "Tệp không có nội dung.", 422);
-  if (bytes.length > MAX_FILE_BYTES) return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
 
   const fileType = detectPrintFileType(bytes.subarray(0, 16));
   if (!fileType) return errorResponse("UNSUPPORTED_FILE", "Chỉ nhận tệp PDF, JPG hoặc PNG hợp lệ.", 415);
@@ -165,10 +222,16 @@ export async function createJob(
   }
 
   const id = newId();
-  const fileKey = `jobs/${id}`;
   const expiresAt = now + JOB_TTL_SECONDS;
+  const fileKey = `jobs/${String(expiresAt).padStart(10, "0")}/${id}`;
+  let fileStorage: FileStorage;
   try {
-    await env.FILES.put(fileKey, bytes, { httpMetadata: { contentType: fileType.contentType } });
+    fileStorage = getFileStorage(env);
+  } catch {
+    return errorResponse("STORAGE_UNAVAILABLE", "Không thể lưu tệp tạm thời.", 503);
+  }
+  try {
+    await fileStorage.put(fileKey, bytes, fileType.contentType);
   } catch {
     return errorResponse("STORAGE_UNAVAILABLE", "Không thể lưu tệp tạm thời.", 503);
   }
@@ -186,10 +249,15 @@ export async function createJob(
       options.colorMode, now, expiresAt, sender.id,
     ).run();
   } catch {
-    const concurrent = await findIdempotentJob(env, sender.id, idempotencyKey);
-    await env.FILES.delete(fileKey).catch(() => {
+    await fileStorage.delete(fileKey).catch(() => {
       console.error(JSON.stringify({ level: "error", code: "ORPHAN_FILE_CLEANUP_FAILED" }));
     });
+    let concurrent: JobRow | null;
+    try {
+      concurrent = await findIdempotentJob(env, sender.id, idempotencyKey);
+    } catch {
+      return errorResponse("STORAGE_UNAVAILABLE", "Không thể tạo lệnh in.", 503);
+    }
     if (concurrent?.payload_hash === payloadHash && concurrent.expires_at > now) {
       return jsonResponse({ job: publicJob(concurrent) });
     }
@@ -199,7 +267,7 @@ export async function createJob(
 
   const job = await env.DB.prepare("SELECT * FROM print_jobs WHERE id = ? LIMIT 1").bind(id).first<JobRow>();
   if (!job) {
-    await env.FILES.delete(fileKey).catch(() => undefined);
+    await fileStorage.delete(fileKey).catch(() => undefined);
     return errorResponse("INTERNAL_ERROR", "Không thể đọc lệnh vừa tạo.", 500);
   }
   return jsonResponse({ job: publicJob(job) }, 201);
@@ -227,7 +295,7 @@ export async function getSenderJob(
     if (job.status !== "COMPLETED" && job.status !== "CANCELLED" && job.status !== "EXPIRED") {
       await transitionJob(env, { kind: "move", jobId: id, to: "EXPIRED", now });
     }
-    await deleteJobFile(env, job, now);
+    await deleteJobFile(env, job, now).catch(() => undefined);
     return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
   }
   return jsonResponse({ job: publicJob(job) });
@@ -247,7 +315,9 @@ export async function cancelSenderJob(
   const result = await transitionJob(env, { kind: "move", jobId: id, to: "CANCELLED", now });
   if (result.kind === "expired") return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
   if (result.kind !== "ok") return errorResponse("JOB_CONFLICT", "Không thể hủy lệnh đang được xử lý.", 409);
-  await deleteJobFile(env, result.job, now);
+  await deleteJobFile(env, result.job, now).catch(() => {
+    console.error(JSON.stringify({ level: "error", code: "JOB_FILE_DELETE_DEFERRED" }));
+  });
   return jsonResponse({ job: publicJob(result.job) });
 }
 
@@ -258,7 +328,7 @@ export async function findJob(env: Env, id: string): Promise<JobRow | null> {
 
 export async function deleteJobFile(env: Env, job: JobRow, now = Math.floor(Date.now() / 1000)): Promise<void> {
   if (job.file_deleted_at !== null) return;
-  await env.FILES.delete(job.file_key);
+  await getFileStorage(env).delete(job.file_key);
   await env.DB.prepare("UPDATE print_jobs SET file_deleted_at = ? WHERE id = ? AND file_deleted_at IS NULL")
     .bind(now, job.id)
     .run();

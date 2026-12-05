@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiRequest, errorMessage } from "../types";
 import type { Me } from "../device";
 import { Modal } from "../components/Modal";
@@ -23,7 +23,13 @@ function DeviceManager({ me, reloadMe }: { me: Me; reloadMe: () => Promise<void>
       setDevices(result.data.devices); setActiveCode(result.data.activePairCodeExpiresAt);
     } catch (cause) { setError(errorMessage(cause)); } finally { setLoading(false); }
   }, []);
-  useEffect(() => { void refresh(); const timer = window.setInterval(() => { setNow(Date.now()); void refresh(); }, 30000); return () => window.clearInterval(timer); }, [refresh]);
+  useEffect(() => {
+    void refresh();
+    const onVisible = () => { if (document.visibilityState === "visible") { setNow(Date.now()); void refresh(); } };
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") { setNow(Date.now()); void refresh(); } }, 30000);
+    return () => { document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer); };
+  }, [refresh]);
   async function createCode() {
     setBusy(true); setError("");
     try { const result = await apiRequest<{ data: PairCode }>("/api/admin/pair-codes", { method: "POST" }); setPair(result.data); await refresh(); }

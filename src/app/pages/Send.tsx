@@ -4,6 +4,17 @@ import { JobRow } from "../components/JobRow";
 import { apiRequest, errorMessage, type Job } from "../types";
 import { randomId } from "../device";
 
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const chunkSize = 24_576;
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const chunk = bytes.subarray(offset, offset + chunkSize);
+    parts.push(btoa(String.fromCharCode(...chunk)));
+  }
+  return parts.join("");
+}
+
 export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [copies, setCopies] = useState("1");
@@ -35,8 +46,10 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
       }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => { active = false; window.clearInterval(timer); };
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5000);
+    return () => { active = false; document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer); };
   }, []);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -51,12 +64,7 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
     setMessage("");
     try {
       if (file.size > 20 * 1024 * 1024) throw new Error("Tệp vượt quá giới hạn 20 MB.");
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
-        reader.onerror = () => reject(new Error("Không đọc được tệp. Hãy chọn lại."));
-        reader.readAsDataURL(file);
-      });
+      const base64 = await fileToBase64(file);
       const options = JSON.stringify({ copies, paperSize, orientation, colorMode });
       if (attempt.current?.file !== file || attempt.current.options !== options) attempt.current = { file, options, key: randomId() };
       await apiRequest("/api/jobs", {

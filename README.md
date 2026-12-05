@@ -1,6 +1,6 @@
 # Epson Temp Print
 
-Ứng dụng gửi tạm thời PDF/JPG/PNG đến một máy in đang giữ vai trò nhận lệnh. Worker điều phối phiên và trạng thái; file nằm trong R2, metadata trong D1, file hết hạn sau 20 phút.
+Ứng dụng gửi tạm thời PDF/JPG/PNG đến một máy in đang giữ vai trò nhận lệnh. Worker điều phối phiên và trạng thái; metadata nằm trong Neon Postgres qua Cloudflare Hyperdrive, file nằm trong private Neon Object Storage bucket `print-files`. API từ chối truy cập khi đủ TTL 20 phút; cron mỗi phút gửi lệnh xóa object. D1 remote còn nguyên làm nguồn rollback.
 
 ## Bắt đầu
 
@@ -8,8 +8,7 @@ Yêu cầu Node.js 24 trở lên và npm. Xem [hướng dẫn thiết lập](doc
 
 ```powershell
 npm install
-# Cấu hình PAIR_CODE_SECRET và ADMIN_EMAILS trong .dev.vars theo docs/SETUP.md trước khi chạy.
-npm run db:migrate:local
+# Cấu hình DATABASE_URL, PAIR_CODE_SECRET và ADMIN_EMAILS trong .dev.vars theo docs/SETUP.md.
 npm run build
 npm run dev
 ```

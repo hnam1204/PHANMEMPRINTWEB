@@ -2,7 +2,15 @@ import type { JobStatus } from "../shared/domain";
 
 export interface Env {
   DB: D1Database;
-  FILES: R2Bucket;
+  HYPERDRIVE?: Hyperdrive;
+  DATABASE_URL?: string;
+  D1_TEST_MODE?: string;
+  ADMIN_AUTH?: string;
+  AWS_ENDPOINT_URL_S3?: string;
+  AWS_ACCESS_KEY_ID?: string;
+  AWS_SECRET_ACCESS_KEY?: string;
+  AWS_REGION?: string;
+  NEON_STORAGE_BUCKET?: string;
   ASSETS: Fetcher;
   ENVIRONMENT?: string;
   PAIR_CODE_SECRET?: string;

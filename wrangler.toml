@@ -1,10 +1,14 @@
 name = "phanmemjiroweb"
 main = "src/worker/index.ts"
 compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
 [vars]
 ENVIRONMENT = "production"
+AWS_ENDPOINT_URL_S3 = "https://br-damp-mud-billc5mb.storage.c-5.ap-southeast-1.aws.neon.tech"
+AWS_REGION = "ap-southeast-1"
+NEON_STORAGE_BUCKET = "print-files"
 
 [assets]
 directory = "./dist"
@@ -18,9 +22,9 @@ database_name = "epson-temp-print"
 database_id = "4b236c6e-532a-4d1c-81a2-27fca59f50b0"
 migrations_dir = "migrations"
 
-[[r2_buckets]]
-binding = "FILES"
-bucket_name = "epson-temp-print-files"
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "947239402c484b51a485c22d6e7fdabc"
 
 [triggers]
 crons = ["* * * * *"]

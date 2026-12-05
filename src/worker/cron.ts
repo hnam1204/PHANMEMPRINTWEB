@@ -1,5 +1,6 @@
 import { transitionJob } from "./state";
 import { deleteJobFile } from "./jobs";
+import { getFileStorage } from "./file-storage";
 import {
   MAX_CLAIM_ATTEMPTS,
   type Env,
@@ -91,6 +92,12 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
     }
   }
 
+  try {
+    summary.deletedFiles += await getFileStorage(env).deleteExpiredFiles(now, CLEANUP_BATCH_SIZE);
+  } catch {
+    summary.fileDeleteFailures += 1;
+  }
+
   await env.DB.batch([
     env.DB.prepare("DELETE FROM pair_codes WHERE (used_at IS NOT NULL AND used_at <= ?) OR expires_at <= ?").bind(now - 604800, now - 604800),
     env.DB.prepare("DELETE FROM rate_limits WHERE COALESCE(locked_until, window_start + 3600) <= ?").bind(now),
@@ -100,9 +107,12 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
 }
 
 export default function scheduleCleanup(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
-  ctx.waitUntil(runCleanup(env, Math.floor(controller.scheduledTime / 1000)).then((summary) => {
-    if (Object.values(summary).some((value) => value > 0)) {
-      console.info(JSON.stringify({ level: "info", code: "CLEANUP_COMPLETE", ...summary }));
-    }
-  }));
+  ctx.waitUntil(runScheduledCleanup(controller, env));
+}
+
+export async function runScheduledCleanup(controller: ScheduledController, env: Env): Promise<void> {
+  const summary = await runCleanup(env, Math.floor(controller.scheduledTime / 1000));
+  if (Object.values(summary).some((value) => value > 0)) {
+    console.info(JSON.stringify({ level: "info", code: "CLEANUP_COMPLETE", ...summary }));
+  }
 }

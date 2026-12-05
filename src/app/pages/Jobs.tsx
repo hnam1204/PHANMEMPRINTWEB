@@ -22,8 +22,10 @@ export function JobsPage({ mode, role }: { mode: "queue" | "history"; role: User
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => window.clearInterval(timer);
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5000);
+    return () => { document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer); };
   }, [refresh]);
 
   const visibleJobs = jobs.filter((job) => mode === "queue"

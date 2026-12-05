@@ -1,14 +1,15 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { Layout } from "./components/Layout";
 import { PrinterGate } from "./components/PrinterGate";
 import { Role } from "./pages/Role";
 import { Send } from "./pages/Send";
-import { Printer } from "./pages/Printer";
-import { JobsPage } from "./pages/Jobs";
-import { Settings } from "./pages/Settings";
-import { Devices } from "./pages/Devices";
 import { copyText, takePairCode, type Me } from "./device";
 import { apiRequest, initializeDevice, errorMessage, type ApiError, type UserRole } from "./types";
+
+const Printer = lazy(() => import("./pages/Printer").then((module) => ({ default: module.Printer })));
+const JobsPage = lazy(() => import("./pages/Jobs").then((module) => ({ default: module.JobsPage })));
+const Settings = lazy(() => import("./pages/Settings").then((module) => ({ default: module.Settings })));
+const Devices = lazy(() => import("./pages/Devices").then((module) => ({ default: module.Devices })));
 
 // Remove the secret fragment before mounting, including before init/fetch.
 const pairingCode = takePairCode(window.location, window.history);
@@ -46,9 +47,12 @@ export function App() {
   if (error || !me) return <main className="role-page"><h1>Không thể khởi tạo thiết bị</h1><p role="alert" className="notice notice-error">{error}</p><button className="button button-primary" onClick={() => void boot()}>Thử lại</button></main>;
   const banner = me.inApp && <aside className="notice notice-warning in-app" role="alert">Bạn đang mở trong ứng dụng. Việc chọn file có thể lỗi. Hãy mở bằng Chrome hoặc Safari. <button className="button button-subtle" onClick={() => void copyText(window.location.origin + window.location.pathname).then(() => setCopied("Đã sao chép liên kết")).catch(cause => setCopied(errorMessage(cause)))}>Sao chép liên kết</button><span role="status">{copied}</span></aside>;
   if (path === "/") return <>{banner}<Role me={me} previous={role} onSelect={selectRole} onDevices={() => navigate("/devices")} /></>;
-  if (path === "/in") return <>{banner}<PrinterGate me={me} code={pairingCode} reload={reload}><Printer hostName={me.device.label} onChangeDevice={changeRole} onRefreshDevice={reload} /></PrinterGate></>;
+  const pageFallback = <section className="page-content" aria-busy="true"><div className="skeleton skeleton-card" /></section>;
+  if (path === "/in") return <>{banner}<PrinterGate me={me} code={pairingCode} reload={reload}><Suspense fallback={pageFallback}><Printer hostName={me.device.label} onChangeDevice={changeRole} onRefreshDevice={reload} /></Suspense></PrinterGate></>;
   return <>{banner}<Layout role={role ?? "sender"} isAdmin={me.isAdmin} hostName={me.device.label} activePath={path} onNavigate={navigate}>
-    {path === "/devices" ? <Devices me={me} reloadMe={reload} /> : path === "/gui" ? <Send hostName={me.device.label} onPrinter={() => navigate("/in")} /> : path === "/queue" || path === "/history" ? <JobsPage mode={path === "/queue" ? "queue" : "history"} role={role ?? "sender"} /> : path === "/settings" ? <Settings me={me} role={role ?? "sender"} onChangeDevice={changeRole} /> : <section><h1>Không tìm thấy trang</h1><a href="/">Chọn vai trò</a></section>}
+    <Suspense fallback={pageFallback}>
+      {path === "/devices" ? <Devices me={me} reloadMe={reload} /> : path === "/gui" ? <Send hostName={me.device.label} onPrinter={() => navigate("/in")} /> : path === "/queue" || path === "/history" ? <JobsPage mode={path === "/queue" ? "queue" : "history"} role={role ?? "sender"} /> : path === "/settings" ? <Settings me={me} role={role ?? "sender"} onChangeDevice={changeRole} /> : <section><h1>Không tìm thấy trang</h1><a href="/">Chọn vai trò</a></section>}
+    </Suspense>
   </Layout></>;
 }
 

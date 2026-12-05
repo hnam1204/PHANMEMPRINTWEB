@@ -5,6 +5,7 @@ import { authenticateDevice, isSupportedPrinter } from "./devices";
 import { findJob, deleteJobFile, publicJob } from "./jobs";
 import { transitionJob } from "./state";
 import { PRINTER_LEASE_SECONDS, type Env, type JobRow } from "./types";
+import { getFileStorage } from "./file-storage";
 
 const SESSION_ID_PATTERN = /^[a-f0-9]{32,64}$/i;
 
@@ -68,20 +69,35 @@ export async function registerPrinter(request: Request, env: Env, now = Math.flo
   return response;
 }
 
-export async function authenticatePrinter(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<string | null> {
+interface PrinterAuth {
+  tokenHash: string;
+  holderHost: string;
+  leaseExpiresAt: number;
+}
+
+async function authenticatePrinterLock(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<PrinterAuth | null> {
   const device = await authenticateDevice(request, env, now);
   const sessionId = request.headers.get("X-Printer-Session") ?? new URL(request.url).searchParams.get("session_id");
   const token = cookieValue(request, "printer_session");
   if (!token || !device || !device.printerPaired || !sessionId || !SESSION_ID_PATTERN.test(sessionId)) return null;
   const tokenHash = await hashToken(token);
   const lock = await env.DB.prepare(
-    `SELECT printer_lock.singleton FROM printer_lock
+    `SELECT printer_lock.holder_host, printer_lock.lease_expires_at FROM printer_lock
      JOIN devices ON devices.id = printer_lock.holder_device_id
      WHERE printer_lock.singleton = 1 AND printer_lock.token_hash = ? AND printer_lock.lease_expires_at > ?
        AND devices.printer_paired = 1 AND devices.device_type = 'desktop'
        AND devices.browser IN ('Chrome', 'Edge') AND devices.id = ? AND printer_lock.session_id = ? LIMIT 1`,
-  ).bind(tokenHash, now, device.id, sessionId).first<{ singleton: number }>();
-  return lock ? tokenHash : null;
+  ).bind(tokenHash, now, device.id, sessionId).first<{ holder_host: string | null; lease_expires_at: number | null }>();
+  if (!lock) return null;
+  return {
+    tokenHash,
+    holderHost: lock.holder_host ?? "",
+    leaseExpiresAt: lock.lease_expires_at ?? 0,
+  };
+}
+
+export async function authenticatePrinter(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<string | null> {
+  return (await authenticatePrinterLock(request, env, now))?.tokenHash ?? null;
 }
 
 export async function heartbeatPrinter(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
@@ -114,11 +130,8 @@ export async function claimNextJob(request: Request, env: Env, now = Math.floor(
 }
 
 export async function printerQueue(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
-  const tokenHash = await authenticatePrinter(request, env, now);
-  if (!tokenHash) return errorResponse("UNAUTHORIZED", "Phiên máy in đã hết hạn.", 401);
-  const lock = await env.DB.prepare(
-    "SELECT holder_host, lease_expires_at FROM printer_lock WHERE singleton = 1 AND token_hash = ? LIMIT 1",
-  ).bind(tokenHash).first<{ holder_host: string; lease_expires_at: number }>();
+  const lock = await authenticatePrinterLock(request, env, now);
+  if (!lock) return errorResponse("UNAUTHORIZED", "Phiên máy in đã hết hạn.", 401);
   const vietnamOffsetSeconds = 7 * 60 * 60;
   const dayStart = Math.floor((now + vietnamOffsetSeconds) / 86_400) * 86_400 - vietnamOffsetSeconds;
   const counts = await env.DB.prepare(
@@ -129,11 +142,11 @@ export async function printerQueue(request: Request, env: Env, now = Math.floor(
      FROM print_jobs WHERE expires_at > ? OR status IN ('COMPLETED', 'CANCELLED', 'EXPIRED')`,
   ).bind(dayStart, now).first<{ queued: number | null; attention: number | null; completedToday: number | null }>();
   const rows = await env.DB.prepare(
-    "SELECT * FROM print_jobs ORDER BY created_at DESC LIMIT 20",
+    "SELECT * FROM print_jobs ORDER BY created_at DESC LIMIT 50",
   ).all<JobRow>();
   return jsonResponse({
-    hostName: lock?.holder_host ?? "",
-    leaseExpiresAt: lock?.lease_expires_at ?? 0,
+    hostName: lock.holderHost,
+    leaseExpiresAt: lock.leaseExpiresAt,
     queued: counts?.queued ?? 0,
     attention: counts?.attention ?? 0,
     completedToday: counts?.completedToday ?? 0,
@@ -170,7 +183,9 @@ export async function updatePrinterJobStatus(
   if (result.kind === "not_found") return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   if (result.kind !== "ok") return errorResponse("JOB_CONFLICT", "Không thể đổi trạng thái lệnh in.", 409);
   if (result.job.status === "COMPLETED" || result.job.status === "CANCELLED") {
-    await deleteJobFile(env, result.job, now);
+    await deleteJobFile(env, result.job, now).catch(() => {
+      console.error(JSON.stringify({ level: "error", code: "JOB_FILE_DELETE_DEFERRED" }));
+    });
   }
   return jsonResponse({ job: publicJob(result.job) });
 }
@@ -190,14 +205,19 @@ export async function printerJobFile(
     if (job.status !== "COMPLETED" && job.status !== "CANCELLED" && job.status !== "EXPIRED") {
       await transitionJob(env, { kind: "move", jobId: id, to: "EXPIRED", now });
     }
-    await deleteJobFile(env, job, now);
+    await deleteJobFile(env, job, now).catch(() => undefined);
     return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
   }
   if (job.status !== "CLAIMED" && job.status !== "PRINTING") {
     return errorResponse("JOB_CONFLICT", "Lệnh chưa được máy in nhận.", 409);
   }
-  const object = await env.FILES.get(job.file_key);
-  if (!object) return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
+  let file: ReadableStream<Uint8Array> | null;
+  try {
+    file = await getFileStorage(env).get(job.file_key);
+  } catch {
+    return errorResponse("STORAGE_UNAVAILABLE", "Không thể đọc tệp tạm thời.", 503);
+  }
+  if (!file) return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
 
   const headers = new Headers({
     ...securityHeaders,
@@ -209,5 +229,5 @@ export async function printerJobFile(
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'",
     "Cross-Origin-Resource-Policy": "same-origin",
   });
-  return new Response(object.body, { headers });
+  return new Response(file, { headers });
 }

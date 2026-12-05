@@ -339,6 +339,26 @@ describe("API trust boundaries", () => {
     expect([first.data.job, second.data.job].filter(Boolean)).toHaveLength(1);
   });
 
+  it("streams the stored PDF only to the authenticated active printer", async () => {
+    const sender = await senderSession();
+    const printer = await printerSession();
+    const id = await createJob(sender);
+
+    const claimed = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: printer } });
+    expect(claimed.status).toBe(200);
+    expect((await claimed.json()).data.job.id).toBe(id);
+
+    const file = await callApi(`/api/printer/jobs/${id}/file?session_id=${"a".repeat(32)}`, {
+      headers: { Cookie: printer },
+    });
+    expect(file.status).toBe(200);
+    expect(file.headers.get("Content-Type")).toBe("application/pdf");
+    expect(file.headers.get("Cache-Control")).toBe("no-store, private, max-age=0");
+    expect(Array.from(new Uint8Array(await file.arrayBuffer()))).toEqual(
+      Array.from(new TextEncoder().encode("%PDF-1.7\nfixture")),
+    );
+  });
+
   it("lets the active printer report failed or uncertain outcomes and resolve uncertainty", async () => {
     const sender = await senderSession();
     const printer = await printerSession();
@@ -434,5 +454,39 @@ describe("API trust boundaries", () => {
     }), env);
     expect(response.status).toBe(403);
     expect((await response.json()).error.code).toBe("INVALID_ORIGIN");
+  });
+
+  it("decodes valid whitespace/unpadded base64 and rejects malformed base64 payloads", async () => {
+    const token = await senderSession();
+    const raw = "%PDF-1.7\na";
+    const unpadded = btoa(raw).replace(/=+$/, "");
+    const withWhitespace = `${unpadded.slice(0, 4)}\n ${unpadded.slice(4)}`;
+    const valid = await callApi("/api/jobs", {
+      method: "POST",
+      headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({
+        fileName: "whitespace.pdf",
+        fileBase64: withWhitespace,
+        copies: 1,
+        paperSize: "A4",
+        orientation: "PORTRAIT",
+        colorMode: "MONO",
+      }),
+    });
+    expect(valid.status).toBe(201);
+
+    const malformed = await callApi("/api/jobs", {
+      method: "POST",
+      headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({
+        fileName: "bad.pdf",
+        fileBase64: "JVBERi0x$",
+        copies: 1,
+        paperSize: "A4",
+        orientation: "PORTRAIT",
+        colorMode: "MONO",
+      }),
+    });
+    expect(malformed.status).toBe(422);
   });
 });

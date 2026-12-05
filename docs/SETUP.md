@@ -16,13 +16,16 @@ PAIR_CODE_TTL_MS=600000
 ADMIN_EMAILS=admin@example.test
 ```
 
+Worker local dùng `DATABASE_URL` pooled trong `.dev.vars` để mô phỏng Hyperdrive tới Neon. Dùng role ứng dụng `flash_print_worker`; không đặt URL của owner trong `.dev.vars`. Để gửi/in file local, thêm `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `NEON_STORAGE_BUCKET=print-files`, `AWS_ACCESS_KEY_ID` và `AWS_SECRET_ACCESS_KEY` cho Neon Object Storage branch đang test; giữ bucket private.
+
 Không dùng secret local cho production. Không đưa secret vào source/log/command-line. Sau đó:
 
 ```powershell
-npm run db:migrate:local
 npm run build
 npm run dev
 ```
+
+Vitest dùng D1 và file storage giả lập cho test nghiệp vụ; Worker local dùng Neon Postgres/Object Storage thật.
 
 Mở http://127.0.0.1:8787 (dùng đúng 127.0.0.1 để có cookie dev không Secure). npm run dev tự đặt ENVIRONMENT=development và bind loopback. Cấu hình deploy vẫn production.
 
@@ -70,6 +73,6 @@ npm test
 npm run build
 ```
 
-npm test gồm Worker/shared trong workerd D1/R2 và frontend trong Node. Không giả lập được Epson. Dữ liệu local thường ở .wrangler/state; không xóa nếu chưa muốn mất dữ liệu. Lần QA này dùng .tmp/device-qa/state tách biệt.
+npm test gồm Worker/shared trong workerd với D1 và file storage giả lập, cùng frontend trong Node. Không giả lập được Epson. Dữ liệu local thường ở .wrangler/state; không xóa nếu chưa muốn mất dữ liệu. Lần QA này dùng .tmp/device-qa/state tách biệt.
 
 Cron production chạy mỗi phút. Để kiểm tra local, dùng chế độ wrangler dev --test-scheduled và endpoint /__scheduled, hoặc gọi runCleanup trong test; không coi wrangler dev mặc định là bằng chứng cron đã chạy.

@@ -32,6 +32,8 @@ export function FileDrop({ file, onFileChange }: { file: File | null; onFileChan
         ref={inputRef}
         className="visually-hidden"
         type="file"
+        tabIndex={-1}
+        aria-label="Chọn tệp PDF, JPG hoặc PNG"
         accept="application/pdf,image/jpeg,image/png"
         onChange={(event) => choose(event.currentTarget.files)}
       />

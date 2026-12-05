@@ -97,16 +97,20 @@ function rateLimitResponse(retryAfter: number): Response {
   return response;
 }
 
-async function getDeviceByToken(request: Request, env: Env): Promise<{ token: string; row: DeviceRow } | null> {
+async function getDeviceByToken(
+  request: Request,
+  env: Env,
+  now = Math.floor(Date.now() / 1000),
+): Promise<{ token: string; row: DeviceRow } | null> {
   const cookieName = deviceCookieName(request, env);
   const token = request.headers.get("Cookie")?.split(";").map((part) => part.trim())
     .find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1) ?? "";
   if (!/^[a-f0-9]{64}$/i.test(token)) return null;
   const tokenHash = await hashToken(token);
-  const row = await env.DB.prepare("SELECT * FROM devices WHERE token_hash = ? LIMIT 1")
-    .bind(tokenHash)
-    .first<DeviceRow>();
-  if (!row || row.cookie_expires_at <= Math.floor(Date.now() / 1000)) return null;
+  const row = await env.DB.prepare(
+    "UPDATE devices SET last_seen = ? WHERE token_hash = ? AND cookie_expires_at > ? RETURNING *",
+  ).bind(now, tokenHash, now).first<DeviceRow>();
+  if (!row) return null;
   return { token, row };
 }
 
@@ -149,7 +153,7 @@ export async function initializeDevice(request: Request, env: Env, now = Math.fl
     return errorResponse("INVALID_REQUEST", "Thông tin thiết bị không hợp lệ.", 400);
   }
   const touchPoints = extractTouchPoints(body.touch_points);
-  const existing = await getDeviceByToken(request, env);
+  const existing = await getDeviceByToken(request, env, now);
   if (existing) {
     await refreshDeviceMetadata(env, existing.row, request, touchPoints, now);
     return jsonResponse({ initialized: true });
@@ -194,15 +198,15 @@ export async function initializeDevice(request: Request, env: Env, now = Math.fl
 }
 
 export async function authenticateDevice(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<DevicePrincipal | null> {
-  const existing = await getDeviceByToken(request, env);
-  if (!existing) return null;
-  await env.DB.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").bind(now, existing.row.id).run();
-  return principalFromRow(existing.row);
+  const existing = await getDeviceByToken(request, env, now);
+  return existing ? principalFromRow(existing.row) : null;
 }
 
 export async function getCurrentDevice(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
-  const device = await authenticateDevice(request, env, now);
-  if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy cookie thiết bị. Hãy bật cookie rồi tải lại trang.", 401);
+  const existing = await getDeviceByToken(request, env, now);
+  if (!existing) return errorResponse("NO_DEVICE", "Không tìm thấy cookie thiết bị. Hãy bật cookie rồi tải lại trang.", 401);
+  const device = principalFromRow(existing.row);
+  const headerInfo = readDeviceHeaders(request, device.deviceType === "tablet" ? 5 : 0);
   const response = jsonResponse({
     device: {
       id: device.id,
@@ -215,21 +219,18 @@ export async function getCurrentDevice(request: Request, env: Env, now = Math.fl
       printerPaired: device.printerPaired,
     },
     isAdmin: isAdminEmail(env, await authenticatedAccessEmail(request, env)),
-    inApp: readDeviceHeaders(request, device.deviceType === "tablet" ? 5 : 0).in_app,
-    printerSupported: isSupportedPrinter(device) && readDeviceHeaders(request, device.deviceType === "tablet" ? 5 : 0).chromium,
+    inApp: headerInfo.in_app,
+    printerSupported: isSupportedPrinter(device) && headerInfo.chromium,
   });
-  const row = await env.DB.prepare("SELECT cookie_expires_at, cookie_refreshed_at FROM devices WHERE id = ?")
-    .bind(device.id)
-    .first<Pick<DeviceRow, "cookie_expires_at" | "cookie_refreshed_at">>();
-  const cookie = await getDeviceByToken(request, env);
-  if (row && cookie && row.cookie_expires_at - now < COOKIE_RENEW_THRESHOLD_SECONDS &&
-    row.cookie_refreshed_at <= now - COOKIE_RENEW_INTERVAL_SECONDS && validPairSecret(env.PAIR_CODE_SECRET)) {
+  const { cookie_expires_at: cookieExpiresAt, cookie_refreshed_at: cookieRefreshedAt } = existing.row;
+  if (cookieExpiresAt - now < COOKIE_RENEW_THRESHOLD_SECONDS &&
+    cookieRefreshedAt <= now - COOKIE_RENEW_INTERVAL_SECONDS && validPairSecret(env.PAIR_CODE_SECRET)) {
     const renewed = await env.DB.prepare(
       `UPDATE devices SET cookie_expires_at = ?, cookie_refreshed_at = ?
        WHERE id = ? AND cookie_expires_at - ? < ? AND cookie_refreshed_at <= ? RETURNING id`,
     ).bind(now + DEVICE_COOKIE_MAX_AGE_SECONDS, now, device.id, now, COOKIE_RENEW_THRESHOLD_SECONDS, now - COOKIE_RENEW_INTERVAL_SECONDS)
       .first<{ id: string }>();
-    if (renewed) response.headers.append("Set-Cookie", makeDeviceCookie(request, env, cookie.token));
+    if (renewed) response.headers.append("Set-Cookie", makeDeviceCookie(request, env, existing.token));
   }
   return response;
 }

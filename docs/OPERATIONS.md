@@ -30,7 +30,7 @@ Máy in chỉ Chrome/Edge desktop. Trình duyệt gửi/admin có thể là mobi
 ## TTL và lỗi
 
 - Tệp hết hạn sau 20 phút theo server. API chặn sau TTL dù cron chưa chạy.
-- Cron mỗi phút xóa R2 và chuyển trạng thái; COMPLETED/CANCELLED xóa file ngay, xóa lỗi được retry bằng cron.
+- API chặn file sau TTL 20 phút. Cron mỗi phút xóa Neon Object Storage và chuyển trạng thái; COMPLETED/CANCELLED xóa file ngay, lỗi xóa được thử lại bằng cron. Object keys sắp theo thời điểm hết hạn để cron cũng quét được file orphan nếu insert metadata thất bại; storage cleanup giới hạn 50 file/lần.
 - Claim bỏ dở được requeue tối đa ba lần. PRINTING mất lease chuyển UNCERTAIN, không tự in lại.
 - Chỉ xác nhận COMPLETED sau kiểm tra giấy. Hộp thoại đóng hay HTTP 200 không chứng minh có bản giấy.
 - Gửi lại cùng nội dung sau lỗi mạng dùng cùng idempotency key ở UI; đổi file/tùy chọn tạo lần gửi mới.

@@ -6,7 +6,7 @@
 
 ## Giữ kiến trúc và dependency
 
-Dùng src/app và src/worker sẵn có; không tạo cây web/worker song song, không thêm package, PDF library hoặc thư viện UI. React/Vite + Workers/D1/R2 tiếp tục là runtime.
+Dùng src/app và src/worker sẵn có; không tạo cây web/worker song song, không thêm PDF library hoặc thư viện UI. React/Vite + Workers/Neon Postgres qua Hyperdrive và Neon Object Storage là runtime; D1 giữ làm nguồn rollback.
 
 ## Identity
 
@@ -16,7 +16,7 @@ Nhãn chỉ quản trị sửa; thay UA/metadata không tự đổi label đã h
 
 ## Pairing và quyền admin
 
-Mã 31 alphabet, rejection sampling và regenerate cả mã nếu thiếu class; HMAC secret riêng thay PIN tĩnh. Consumption/cấp quyền cùng D1 batch; tạo mã mới thu hồi mã cũ trong transaction. Danh sách admin không đọc lại mã/hash.
+Mã 31 alphabet, rejection sampling và regenerate cả mã nếu thiếu class; HMAC secret riêng thay PIN tĩnh. Consumption/cấp quyền trong transaction Neon; tạo mã mới thu hồi mã cũ trong transaction. Danh sách admin không đọc lại mã/hash.
 
 Access JWT xác minh bằng Web Crypto, không thêm package. Development-only header chỉ được chấp nhận ở loopback, mặc định deploy production. Email thường được xác thực không đồng nghĩa admin.
 
@@ -36,7 +36,7 @@ Giữ tên print_jobs.host_name (snapshot tương đương sender_host) và prin
 
 Cookie là identity, localStorage chỉ lưu role; không dùng localStorage để cấp quyền. init trước route; code fragment được xóa trước init/fetch. Modal div thay HTML dialog để hỗ trợ Safari14.
 
-Vitest Worker cho D1/R2 và Vitest Node cho React render/helpers. Tách do loader CommonJS React lỗi trên Worker với path Windows; không thêm dependency. Build target là điều kiện compile, không phải bằng chứng runtime Safari/Firefox/Edge cũ.
+Vitest Worker dùng D1 và file storage giả lập cho domain flows, adapter Postgres có test transaction riêng, Vitest Node cho React render/helpers. Tách do loader CommonJS React lỗi trên Worker với path Windows. Build target là điều kiện compile, không phải bằng chứng runtime Safari/Firefox/Edge cũ.
 
 ## Những khác biệt so với attachment
 
@@ -47,4 +47,4 @@ Vitest Worker cho D1/R2 và Vitest Node cho React render/helpers. Tách do loade
 - Tích hợp consumer trang Thiết bị trong commit bước 3 để App không tham chiếu module thiếu; bước 4 thêm kiểm thử admin, vẫn có commit riêng.
 - Request-time fail-closed phù hợp Cloudflare bindings thay startup process.
 - Không kiểm chứng máy in Epson, shortcut kiosk, Access live hay browser/OS không có; matrix ghi chưa thử.
-- Công cụ DevTools không cho truy cập path workspace để upload/lưu ảnh; chỉ xem screenshot trực tiếp. Picker file từ đĩa chưa xác minh bằng browser, API upload đã test D1/R2.
+- Công cụ DevTools không cho truy cập path workspace để upload/lưu ảnh; chỉ xem screenshot trực tiếp. Picker file từ đĩa chưa xác minh bằng browser. Bằng chứng upload D1/R2 là của phiên bản cũ, không thay thế kiểm thử upload Neon Object Storage hiện tại.

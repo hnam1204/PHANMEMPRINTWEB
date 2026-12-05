@@ -17,18 +17,11 @@ import type { Env } from "./types";
 
 export async function handleApi(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
-  if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
-    const origin = request.headers.get("Origin");
-    if (!origin || origin !== url.origin) {
-      return errorResponse("INVALID_ORIGIN", "Nguồn yêu cầu không hợp lệ.", 403);
-    }
-    if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
-      return errorResponse("INVALID_CONTENT_TYPE", "Yêu cầu phải dùng application/json.", 415);
-    }
-  }
   if (url.pathname.startsWith("/api/admin/")) {
-    const admin = await requireAdmin(request, env);
-    if (admin instanceof Response) return admin;
+    if (!env.ADMIN_AUTH) {
+      const admin = await requireAdmin(request, env);
+      if (admin instanceof Response) return admin;
+    }
   }
   if (url.pathname === "/api/status" && request.method === "GET") {
     const lock = await env.DB.prepare(`SELECT devices.label FROM printer_lock JOIN devices ON devices.id = printer_lock.holder_device_id
@@ -93,4 +86,18 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ active: true });
   }
   return errorResponse("NOT_FOUND", "Không tìm thấy API.", 404);
+}
+
+export function validateApiRequest(request: Request): Response | null {
+  const url = new URL(request.url);
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
+    const origin = request.headers.get("Origin");
+    if (!origin || origin !== url.origin) {
+      return errorResponse("INVALID_ORIGIN", "Nguồn yêu cầu không hợp lệ.", 403);
+    }
+    if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
+      return errorResponse("INVALID_CONTENT_TYPE", "Yêu cầu phải dùng application/json.", 415);
+    }
+  }
+  return null;
 }

@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { applyD1Migrations } from "cloudflare:test";
 import { testMigrations } from "../../.tmp/test-migrations";
 import { runCleanup } from "./cron";
+import { testFileStorage } from "./file-storage.test-support";
 
 const worker = exports.default as {
   fetch(request: Request, bindings: typeof env, context?: ExecutionContext): Promise<Response>;
@@ -60,11 +61,11 @@ async function row(id: string): Promise<{ status: string; file_key: string; file
 }
 
 describe("scheduled TTL and lease cleanup", () => {
-  it("expires old jobs and removes their R2 objects", async () => {
+  it("expires old jobs and removes their Neon Object Storage files", async () => {
     const sender = await createSender();
     const id = await enqueue(sender);
     const existing = await row(id);
-    expect(await env.FILES.get(existing.file_key)).not.toBeNull();
+    expect(testFileStorage.has(existing.file_key)).toBe(true);
     await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?").bind(1, id).run();
 
     const summary = await runCleanup(env, 2);
@@ -73,7 +74,20 @@ describe("scheduled TTL and lease cleanup", () => {
     expect(summary.deletedFiles).toBe(1);
     expect(expired.status).toBe("EXPIRED");
     expect(expired.file_deleted_at).toBe(2);
-    expect(await env.FILES.get(expired.file_key)).toBeNull();
+    expect(testFileStorage.has(expired.file_key)).toBe(false);
+  });
+
+  it("removes expired storage objects even when metadata was never committed", async () => {
+    const expiredKey = `jobs/0000000001/${crypto.randomUUID()}`;
+    const currentKey = `jobs/0000001500/${crypto.randomUUID()}`;
+    await testFileStorage.put(expiredKey, new Uint8Array([1]), "application/pdf");
+    await testFileStorage.put(currentKey, new Uint8Array([2]), "application/pdf");
+
+    const summary = await runCleanup(env, 1201);
+
+    expect(summary.deletedFiles).toBe(1);
+    expect(testFileStorage.has(expiredKey)).toBe(false);
+    expect(testFileStorage.has(currentKey)).toBe(true);
   });
 
   it("returns an abandoned claim to the queue and releases a stale printer lease", async () => {

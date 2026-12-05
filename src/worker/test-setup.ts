@@ -2,12 +2,16 @@ import { beforeAll, beforeEach } from "vitest";
 import { env } from "cloudflare:workers";
 import { applyD1Migrations } from "cloudflare:test";
 import { testMigrations } from "../../.tmp/test-migrations";
+import { setFileStorageOverride } from "./file-storage";
+import { testFileStorage } from "./file-storage.test-support";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, [...testMigrations]);
+  setFileStorageOverride(env, testFileStorage);
 });
 
 beforeEach(async () => {
+  testFileStorage.clear();
   await env.DB.batch([
     env.DB.prepare("DELETE FROM print_jobs"),
     env.DB.prepare("DELETE FROM sender_sessions"),

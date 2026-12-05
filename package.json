@@ -5,22 +5,26 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "dev": "wrangler dev --local --ip 127.0.0.1 --port 8787 --var ENVIRONMENT:development",
+    "dev": "node scripts/dev.mjs",
     "dev:web": "vite --host 127.0.0.1 --port 5173",
     "db:migrate:local": "wrangler d1 migrations apply epson-temp-print --local",
     "db:migrate:remote": "wrangler d1 migrations apply epson-temp-print --remote",
+    "db:migrate:neon": "node scripts/migrate-d1-to-neon.mjs --apply",
     "deploy": "npm run build && wrangler deploy",
     "pretest": "node scripts/prepare-test-migrations.mjs",
     "test": "vitest run && vitest run --config vitest.app.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.worker.json"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1184.0",
+    "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.2",
     "@cloudflare/workers-types": "5.20261201.1",
+    "@types/pg": "^8.23.1",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
