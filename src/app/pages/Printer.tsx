@@ -19,20 +19,6 @@ interface PrinterSyncResponse {
   claimedJob: Job | null;
 }
 
-interface UsbDeviceInfo {
-  productName?: string;
-  manufacturerName?: string;
-  vendorId: number;
-  productId: number;
-}
-
-interface NavigatorWithUsb extends Navigator {
-  usb?: {
-    getDevices(): Promise<UsbDeviceInfo[]>;
-    requestDevice(options: { filters: { vendorId: number }[] }): Promise<UsbDeviceInfo>;
-  };
-}
-
 type PrinterJobFilter = "active" | "all";
 const TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
 
@@ -61,11 +47,6 @@ function isStandaloneMode(): boolean {
   }
 }
 
-function formatUsbPrinter(device: UsbDeviceInfo): string {
-  const name = [device.manufacturerName, device.productName].filter(Boolean).join(" ").trim();
-  return name || `Epson USB (${device.vendorId.toString(16)}:${device.productId.toString(16)})`;
-}
-
 export function Printer({
   hostName,
   onChangeDevice,
@@ -86,7 +67,6 @@ export function Printer({
   const [autoPrint, setAutoPrint] = useState(() => readBoolPref("etp:auto_print", true));
   const [autoAdvance, setAutoAdvance] = useState(() => readBoolPref("etp:auto_advance", false));
   const [printerLabel, setPrinterLabel] = useState(() => readStringPref("etp:printer_name"));
-  const [usbPrinters, setUsbPrinters] = useState<string[]>([]);
   const [standalone] = useState(isStandaloneMode);
   const [busyConflict, setBusyConflict] = useState(false);
   const [pending, setPending] = useState(false);
@@ -101,20 +81,6 @@ export function Printer({
   const readyRef = useRef(false);
   readyRef.current = ready;
   const tabChannelRef = useRef<BroadcastChannel | null>(null);
-
-  const usbSupported = typeof navigator !== "undefined" && Boolean((navigator as NavigatorWithUsb).usb);
-
-  useEffect(() => {
-    const usb = (navigator as NavigatorWithUsb).usb;
-    if (!usb) return;
-    void usb.getDevices().then((devices) => {
-      const epsons = devices.filter((d) => d.vendorId === 0x04b8).map(formatUsbPrinter);
-      if (epsons.length) {
-        setUsbPrinters(epsons);
-        setPrinterLabel((prev) => prev || epsons[0]);
-      }
-    }).catch(() => undefined);
-  }, []);
 
   const syncQueue = useCallback(async () => {
     if (pollLock.current) {
@@ -375,23 +341,6 @@ export function Printer({
   function savePrinterLabel(value: string) {
     setPrinterLabel(value);
     try { localStorage.setItem("etp:printer_name", value); } catch { /* Optional storage. */ }
-  }
-
-  async function scanUsbEpson() {
-    const usb = (navigator as NavigatorWithUsb).usb;
-    if (!usb) return;
-    setError("");
-    try {
-      const device = await usb.requestDevice({ filters: [{ vendorId: 0x04b8 }] });
-      const name = formatUsbPrinter(device);
-      setUsbPrinters((prev) => (prev.includes(name) ? prev : [name, ...prev]));
-      savePrinterLabel(name);
-      setMessage(`Đã nhận diện thiết bị USB: ${name}`);
-    } catch (cause) {
-      if ((cause as { name?: string })?.name !== "NotFoundError") {
-        setError(errorMessage(cause));
-      }
-    }
   }
 
   function downloadKioskLauncher() {
@@ -691,15 +640,7 @@ export function Printer({
                     onChange={(e) => savePrinterLabel(e.currentTarget.value)}
                   />
                 </div>
-                {usbPrinters.length > 0 && (
-                  <p className="kiosk-detected">USB Epson đã nhận: <strong>{usbPrinters.join(", ")}</strong></p>
-                )}
                 <div className="kiosk-actions">
-                  {usbSupported && (
-                    <button type="button" className="button button-small button-outline" onClick={() => void scanUsbEpson()}>
-                      Nhận diện Epson USB
-                    </button>
-                  )}
                   <button type="button" className="button button-small button-primary" onClick={downloadKioskLauncher}>
                     Tải file mở In Tự Động (.bat)
                   </button>
