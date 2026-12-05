@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscribeSecondTick } from "../components/Countdown";
+import { DeviceNameBadge } from "../components/DeviceNameBadge";
 import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
@@ -394,25 +395,26 @@ export function Printer({
   }
 
   function downloadKioskLauncher() {
-    const url = `${window.location.origin}/in?kiosk=1`;
+    const baseUrl = `${window.location.origin}/in?kiosk=1`;
     const script = [
       "@echo off",
       "setlocal",
-      `set TARGET_URL=${url}`,
+      'set "PC_NAME=%COMPUTERNAME%"',
+      `set "TARGET_URL=${baseUrl}&pc=%PC_NAME: =+%"`,
       'if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
-      '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --app=%TARGET_URL%',
+      '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing "--app=%TARGET_URL%"',
       "  exit /b",
       ")",
       'if exist "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" (',
-      '  start "" "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --app=%TARGET_URL%',
+      '  start "" "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing "--app=%TARGET_URL%"',
       "  exit /b",
       ")",
       'if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" (',
-      '  start "" "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing --app=%TARGET_URL%',
+      '  start "" "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing "--app=%TARGET_URL%"',
       "  exit /b",
       ")",
       'if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" (',
-      '  start "" "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing --app=%TARGET_URL%',
+      '  start "" "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing "--app=%TARGET_URL%"',
       "  exit /b",
       ")",
       "echo Khong tim thay Chrome hoac Edge. Hay mo trinh duyet thu cong.",
@@ -538,7 +540,7 @@ export function Printer({
           <div>
             <p className="eyebrow">NHN · Epson Temp Print · Máy chủ</p>
             <h1>Máy chủ nhận lệnh in</h1>
-            <p className="topbar-meta">{hostName}{printerLabel ? ` · ${printerLabel}` : ""}</p>
+            <div className="topbar-meta"><DeviceNameBadge hostName={hostName} suffix={printerLabel ? ` · ${printerLabel}` : ""} onUpdated={onRefreshDevice} /></div>
           </div>
         </div>
         <div className="role-topbar-actions">

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { Role } from "./pages/Role";
 import { copyText, printerAvailability, takeHostCode, takePairCode, type Me } from "./device";
 import { apiRequest, initializeDevice, errorMessage, type ApiError, type UserRole } from "./types";
@@ -8,6 +8,21 @@ const Printer = lazy(() => import("./pages/Printer").then((module) => ({ default
 
 takePairCode(window.location, window.history);
 const initialHostCode = takeHostCode(window.location);
+
+function takePcName(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const pc = params.get("pc")?.trim() ?? "";
+    if (!params.has("pc")) return "";
+    params.delete("pc");
+    const query = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+    return [...pc].slice(0, 40).join("");
+  } catch {
+    return "";
+  }
+}
+const initialPcName = takePcName();
 
 function savedRole(): UserRole | null {
   try {
@@ -40,6 +55,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const pcSynced = useRef(false);
 
   const reload = useCallback(async () => {
     const result = await apiRequest<{ data: Me }>("/api/me");
@@ -51,6 +67,10 @@ export function App() {
     setError("");
     try {
       await initializeDevice();
+      if (initialPcName && !pcSynced.current) {
+        pcSynced.current = true;
+        await apiRequest("/api/me", { method: "PATCH", body: JSON.stringify({ label: initialPcName }) }).catch(() => undefined);
+      }
       try {
         await reload();
       } catch (cause) {
@@ -152,7 +172,7 @@ export function App() {
   );
 
   if (path === "/" || !role) {
-    return <>{banner}<Role me={me} previous={initialHostCode ? "sender" : role} onSelect={selectRole} /></>;
+    return <>{banner}<Role me={me} previous={initialHostCode ? "sender" : role} onSelect={selectRole} onRefreshDevice={reload} /></>;
   }
 
   if (role === "printer" && printerAvailability(me) !== "available") {
@@ -181,7 +201,7 @@ export function App() {
       <Suspense fallback={pageFallback}>
         {role === "printer"
           ? <Printer hostName={me.device.label} onChangeDevice={changeRole} onRefreshDevice={reload} />
-          : <Send hostName={me.device.label} initialHostCode={initialHostCode} onChangeRole={changeRole} />}
+          : <Send hostName={me.device.label} initialHostCode={initialHostCode} onChangeRole={changeRole} onRefreshDevice={reload} />}
       </Suspense>
     </>
   );

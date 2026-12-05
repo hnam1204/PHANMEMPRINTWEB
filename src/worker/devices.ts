@@ -235,3 +235,35 @@ export async function getCurrentDevice(request: Request, env: Env, now = Math.fl
   return response;
 }
 
+export function sanitizeDeviceLabel(raw: unknown): { ok: true; label: string } | { ok: false; status: 400 | 422; code: string; message: string } {
+  if (typeof raw !== "string") {
+    return { ok: false, status: 400, code: "INVALID_REQUEST", message: "Tên thiết bị không hợp lệ." };
+  }
+  const label = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  if (label.length < 1 || [...label].length > 40) {
+    return { ok: false, status: 422, code: "INVALID_LABEL", message: "Tên thiết bị phải dài từ 1 đến 40 ký tự." };
+  }
+  return { ok: true, label };
+}
+
+export async function updateCurrentDeviceLabel(
+  request: Request,
+  env: Env,
+  now = Math.floor(Date.now() / 1000),
+): Promise<Response> {
+  const existing = await getDeviceByToken(request, env, now);
+  if (!existing) return errorResponse("NO_DEVICE", "Không tìm thấy cookie thiết bị. Hãy bật cookie rồi tải lại trang.", 401);
+  const body = await readJsonObject(request);
+  const parsed = sanitizeDeviceLabel(body?.label);
+  if (!parsed.ok) return errorResponse(parsed.code, parsed.message, parsed.status);
+  const updated = await env.DB.prepare("UPDATE devices SET label = ? WHERE id = ? RETURNING id, label")
+    .bind(parsed.label, existing.row.id)
+    .first<{ id: string; label: string }>();
+  if (!updated) return errorResponse("NOT_FOUND", "Không tìm thấy thiết bị.", 404);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE printer_hosts SET host_name = ? WHERE device_id = ?").bind(parsed.label, existing.row.id),
+    env.DB.prepare("UPDATE printer_lock SET holder_host = ? WHERE holder_device_id = ?").bind(parsed.label, existing.row.id),
+  ]);
+  return jsonResponse({ device: updated });
+}
+

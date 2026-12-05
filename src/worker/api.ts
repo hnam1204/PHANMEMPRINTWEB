@@ -15,8 +15,7 @@ import {
   updatePrinterJobStatus,
 } from "./printer";
 import { cancelSenderJob, createJob, getSenderJob, getSenderJobFile, listSenderJobs } from "./jobs";
-import { getCurrentDevice, initializeDevice } from "./devices";
-import { authenticateDevice } from "./devices";
+import { authenticateDevice, getCurrentDevice, initializeDevice, updateCurrentDeviceLabel } from "./devices";
 import { handlePairingApi } from "./pairing";
 import type { Env, PrinterHostRow } from "./types";
 
@@ -54,6 +53,9 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
   }
   if (url.pathname === "/api/me" && request.method === "GET") {
     return getCurrentDevice(request, env);
+  }
+  if (url.pathname === "/api/me" && request.method === "PATCH") {
+    return updateCurrentDeviceLabel(request, env);
   }
   const pairingResponse = await handlePairingApi(request, env);
   if (pairingResponse) return pairingResponse;

@@ -632,4 +632,18 @@ describe("API trust boundaries", () => {
     const expired2InDbAfterPrinter = await env.DB.prepare("SELECT id FROM print_jobs WHERE id = ?").bind(expired2Id).first();
     expect(expired2InDbAfterPrinter).toBeNull();
   });
+
+  it("lets the current device rename its own display label via PATCH /api/me", async () => {
+    const cookie = await senderSession();
+    const renamed = await callApi("/api/me", {
+      method: "PATCH",
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ label: "  DESKTOP-QUAY1  " }),
+    });
+    expect(renamed.status).toBe(200);
+    expect((await renamed.json()).data.device.label).toBe("DESKTOP-QUAY1");
+
+    const me = await callApi("/api/me", { headers: { Cookie: cookie } });
+    expect((await me.json()).data.device.label).toBe("DESKTOP-QUAY1");
+  });
 });

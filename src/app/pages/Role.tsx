@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { DeviceNameBadge } from "../components/DeviceNameBadge";
 import { printerAvailability, type Me } from "../device";
 import type { UserRole } from "../types";
 
@@ -27,7 +28,17 @@ function DeviceGlyph({ type }: { type: Me["device"]["deviceType"] }) {
   );
 }
 
-export function Role({ me, previous, onSelect }: { me: Me; previous: UserRole | null; onSelect: (role: UserRole) => void }) {
+export function Role({
+  me,
+  previous,
+  onSelect,
+  onRefreshDevice,
+}: {
+  me: Me;
+  previous: UserRole | null;
+  onSelect: (role: UserRole) => void;
+  onRefreshDevice?: () => Promise<void>;
+}) {
   const availability = printerAvailability(me);
   const validPrevious = previous === "sender" || (previous === "printer" && availability === "available");
   const [role, setRole] = useState<UserRole | null>(validPrevious ? previous : null);
@@ -41,8 +52,8 @@ export function Role({ me, previous, onSelect }: { me: Me; previous: UserRole | 
     <section className="device-summary" aria-label="Thông tin thiết bị hiện tại">
       <span className="device-summary-icon" aria-hidden="true"><DeviceGlyph type={me.device.deviceType} /></span>
       <div className="device-summary-body">
-        <strong>Máy này: {me.device.label}</strong>
-        <p>Thiết bị được nhận diện tự động theo trình duyệt</p>
+        <div className="device-summary-title"><DeviceNameBadge hostName={me.device.label} prefix="Máy này: " onUpdated={onRefreshDevice} /></div>
+        <p>Tên tự đặt được lưu trực tiếp cho thiết bị này</p>
       </div>
     </section>
     <div className="role-cards" role="radiogroup" aria-label="Vai trò thiết bị">

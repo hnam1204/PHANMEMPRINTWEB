@@ -1,5 +1,5 @@
 import { authenticatedAccessEmail, requireAdmin } from "./access";
-import { authenticateDevice } from "./devices";
+import { authenticateDevice, sanitizeDeviceLabel } from "./devices";
 import { errorResponse, jsonResponse, readJsonObject } from "./http";
 import { constantTimeHexEqual, generatePairCode, hmacHex, normalizePairCode, validPairSecret } from "./pair-codes";
 import { newId } from "./security";
@@ -165,16 +165,16 @@ async function updateDeviceLabel(request: Request, env: Env, id: string): Promis
   const admin = await requireAdmin(request, env);
   if (admin instanceof Response) return admin;
   const body = await readJsonObject(request);
-  if (!body || typeof body.label !== "string") return errorResponse("INVALID_REQUEST", "Tên thiết bị không hợp lệ.", 400);
-  const label = body.label.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
-  if (label.length < 1 || [...label].length > 40) return errorResponse("INVALID_LABEL", "Tên thiết bị phải dài từ 1 đến 40 ký tự.", 422);
+  const parsed = sanitizeDeviceLabel(body?.label);
+  if (!parsed.ok) return errorResponse(parsed.code, parsed.message, parsed.status);
   const updated = await env.DB.prepare("UPDATE devices SET label = ? WHERE id = ? RETURNING id, label")
-    .bind(label, id)
+    .bind(parsed.label, id)
     .first<{ id: string; label: string }>();
   if (!updated) return errorResponse("NOT_FOUND", "Không tìm thấy thiết bị.", 404);
-  await env.DB.prepare("UPDATE printer_lock SET holder_host = ? WHERE holder_device_id = ?")
-    .bind(label, id)
-    .run();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE printer_hosts SET host_name = ? WHERE device_id = ?").bind(parsed.label, id),
+    env.DB.prepare("UPDATE printer_lock SET holder_host = ? WHERE holder_device_id = ?").bind(parsed.label, id),
+  ]);
   return jsonResponse({ device: updated });
 }
 

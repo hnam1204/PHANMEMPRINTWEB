@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscribeSecondTick } from "../components/Countdown";
+import { DeviceNameBadge } from "../components/DeviceNameBadge";
 import { FileDrop } from "../components/FileDrop";
 import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
@@ -47,10 +48,12 @@ export function Send({
   hostName,
   initialHostCode = "",
   onChangeRole,
+  onRefreshDevice,
 }: {
   hostName: string;
   initialHostCode?: string;
   onChangeRole: () => void;
+  onRefreshDevice?: () => Promise<void>;
 }) {
   const [hostCode, setHostCode] = useState(() => savedHostCode(initialHostCode));
   const [connectedHost, setConnectedHost] = useState<string | null>(null);
@@ -268,7 +271,7 @@ export function Send({
           <div>
             <p className="eyebrow">NHN · Epson Temp Print · Máy con</p>
             <h1>Gửi & theo dõi lệnh in</h1>
-            <p className="topbar-meta">{hostName}</p>
+            <div className="topbar-meta"><DeviceNameBadge hostName={hostName} onUpdated={onRefreshDevice} /></div>
           </div>
         </div>
         <div className="role-topbar-actions">
