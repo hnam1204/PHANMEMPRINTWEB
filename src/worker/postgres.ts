@@ -70,9 +70,9 @@ export class PostgresStatement implements D1PreparedStatement {
   }
 
   private async execute<T>(): Promise<D1Result<T>> {
-    const query = rewriteClaimQuery(this.sql);
+    const query = rewriteClaimQuery(toPostgresPlaceholders(this.sql));
     if (isDeviceCapacityInsert(query)) return this.executeDeviceInsert<T>(query);
-    const response = await this.client.query(toPostgresPlaceholders(query), this.values);
+    const response = await this.client.query(query, this.values);
     return d1Result(response.rows as T[], response.rowCount ?? 0);
   }
 
@@ -86,7 +86,7 @@ export class PostgresStatement implements D1PreparedStatement {
         await this.client.query("COMMIT");
         return d1Result<T>([], 0);
       }
-      const response = await this.client.query(toPostgresPlaceholders(query), this.values);
+      const response = await this.client.query(query, this.values);
       await this.client.query("COMMIT");
       return d1Result(response.rows as T[], response.rowCount ?? 0);
     } catch (error) {

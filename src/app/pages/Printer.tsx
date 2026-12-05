@@ -31,6 +31,7 @@ export function Printer({
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [documentLoaded, setDocumentLoaded] = useState(false);
   const [pending, setPending] = useState(false);
+  const [busyConflict, setBusyConflict] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -79,11 +80,15 @@ export function Printer({
       .then((res) => {
         if (active) {
           setHostCode(res.data.code);
+          setBusyConflict(false);
           setReady(true);
         }
       })
-      .catch((cause) => {
-        if (active) setError(errorMessage(cause));
+      .catch((cause: { code?: string }) => {
+        if (active) {
+          setBusyConflict(cause?.code === "PRINTER_BUSY");
+          setError(errorMessage(cause));
+        }
       });
     return () => { active = false; };
   }, []);
@@ -102,17 +107,19 @@ export function Printer({
     return () => { window.clearInterval(poller); window.clearInterval(heartbeat); };
   }, [ready, refreshQueue, onRefreshDevice]);
 
-  async function activate() {
+  async function activate(force = false) {
     setPending(true);
     setError("");
     try {
       const res = await apiRequest<{ data: { code: string } }>("/api/printer/register", {
         method: "POST",
-        body: JSON.stringify({ session_id: printerSessionId }),
+        body: JSON.stringify({ session_id: printerSessionId, ...(force ? { force: true } : {}) }),
       });
       setHostCode(res.data.code);
+      setBusyConflict(false);
       setReady(true);
     } catch (cause) {
+      setBusyConflict((cause as { code?: string })?.code === "PRINTER_BUSY");
       setError(errorMessage(cause));
     } finally {
       setPending(false);
@@ -238,8 +245,17 @@ export function Printer({
       {!ready && (
         <section className="panel printer-activate">
           <h2>Kết nối máy chủ</h2>
-          <p>Giữ cửa sổ này mở để nhận lệnh in từ máy con. Chỉ một tab trên máy tính này được giữ khóa.</p>
-          <button className="button button-primary" disabled={pending} onClick={() => void activate()}>{pending ? "Đang kết nối…" : "Thử lại kết nối"}</button>
+          <p>{busyConflict
+            ? "Có thể tab trước vừa đóng hoặc trình duyệt vừa tải lại. Nếu chỉ có tab này đang mở, bấm nút bên dưới để nhận lại quyền ngay."
+            : "Giữ cửa sổ này mở để nhận lệnh in từ máy con. Chỉ một tab trên máy tính này được giữ khóa."}</p>
+          {busyConflict && (
+            <button className="button button-primary" disabled={pending} onClick={() => void activate(true)}>
+              {pending ? "Đang kết nối…" : "Nhận lại quyền máy chủ ngay"}
+            </button>
+          )}
+          <button className={`button ${busyConflict ? "button-outline" : "button-primary"}`} disabled={pending} onClick={() => void activate(false)}>
+            {pending ? "Đang kết nối…" : "Thử lại kết nối"}
+          </button>
           <button className="button button-subtle" onClick={onChangeDevice}>Đổi vai trò</button>
         </section>
       )}

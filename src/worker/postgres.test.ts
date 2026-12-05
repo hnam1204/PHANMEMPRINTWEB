@@ -52,23 +52,24 @@ describe("Postgres D1 compatibility adapter", () => {
     expect(query.mock.calls.map(([sql]) => sql)).toEqual(["BEGIN", "DELETE FROM rate_limits WHERE key = $1", "ROLLBACK"]);
   });
 
-  it("uses a row lock that skips a job already being claimed", async () => {
+  it("uses a row lock that skips a job already being claimed and preserves parameter indexes", async () => {
     const query = vi.fn().mockResolvedValue({ rows: [], rowCount: 0, fields: [] });
     const database = databaseWith(query);
     const claim = `UPDATE print_jobs SET status = 'CLAIMED', attempt_count = attempt_count + 1, claimed_at = ?, lease_expires_at = ?
       WHERE id = (
         SELECT id FROM print_jobs
-        WHERE status = 'QUEUED' AND expires_at > ? AND attempt_count < ?
+        WHERE host_id = ? AND status = 'QUEUED' AND expires_at > ? AND attempt_count < ?
         ORDER BY created_at, id LIMIT 1
       )
-      AND EXISTS (SELECT 1 FROM printer_lock WHERE singleton = 1)
+      AND EXISTS (SELECT 1 FROM printer_hosts WHERE id = ? AND token_hash = ? AND lease_expires_at > ?)
       RETURNING *`;
 
-    await database.prepare(claim).bind(10, 20, 10, 3).first();
+    await database.prepare(claim).bind(10, 20, "host-uuid", 10, 3, "host-uuid", "hash", 10).first();
 
     const statement = query.mock.calls[0][0] as string;
     expect(statement).toContain("FOR UPDATE SKIP LOCKED");
-    expect(statement).toContain("UPDATE print_jobs SET status = 'CLAIMED'");
+    expect(statement).toContain("WHERE host_id = $3");
+    expect(statement).toContain("claimed_at = $1, lease_expires_at = $2");
   });
 
   it("serializes device-cap checks before inserting", async () => {

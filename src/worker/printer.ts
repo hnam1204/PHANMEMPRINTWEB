@@ -39,13 +39,14 @@ export async function registerPrinter(request: Request, env: Env, now = Math.flo
   ).bind(device.id).first<PrinterHostRow>();
 
   let host: PrinterHostRow | null = null;
+  const force = body.force === true;
   if (existing) {
     host = await env.DB.prepare(
       `UPDATE printer_hosts
        SET host_name = ?, token_hash = ?, session_id = ?, lease_expires_at = ?
-       WHERE id = ? AND (lease_expires_at <= ? OR session_id = ?)
+       WHERE id = ? AND (? = 1 OR lease_expires_at <= ? OR session_id = ?)
        RETURNING *`,
-    ).bind(device.label, tokenHash, body.session_id, leaseExpiresAt, existing.id, now, body.session_id)
+    ).bind(device.label, tokenHash, body.session_id, leaseExpiresAt, existing.id, force ? 1 : 0, now, body.session_id)
       .first<PrinterHostRow>();
     if (!host) {
       return new Response(JSON.stringify({
