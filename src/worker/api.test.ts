@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { applyD1Migrations } from "cloudflare:test";
 import { testMigrations } from "../../.tmp/test-migrations";
@@ -9,6 +9,15 @@ const worker = exports.default as {
 };
 
 beforeAll(async () => applyD1Migrations(env.DB, [...testMigrations]));
+beforeEach(async () => {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM print_jobs"),
+    env.DB.prepare("DELETE FROM printer_hosts"),
+    env.DB.prepare("DELETE FROM pair_codes"),
+    env.DB.prepare("DELETE FROM devices"),
+    env.DB.prepare("DELETE FROM rate_limits"),
+  ]);
+});
 
 async function callApi(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
@@ -76,12 +85,13 @@ async function senderSession(_hostName = "Client-01"): Promise<string> {
   expect(response.status).toBe(201);
   return response.headers.get("Set-Cookie")!.split(";")[0];
 }
-async function printerSession(_hostName = "Printer-01"): Promise<{ cookie: string; code: string }> {
+async function printerSession(_hostName = "Printer-01"): Promise<{ cookie: string; code: string; sessionId: string }> {
+  const sessionId = "a".repeat(32);
   const cookie = await senderSession();
-  const response = await callApi("/api/printer/register", { method: "POST", headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" }, body: JSON.stringify({ session_id: "a".repeat(32) }) });
+  const response = await callApi("/api/printer/register", { method: "POST", headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" }, body: JSON.stringify({ session_id: sessionId }) });
   expect(response.status).toBe(201);
   const { code } = (await response.json()).data as { code: string };
-  return { cookie: cookie + "; " + response.headers.get("Set-Cookie")!.split(";")[0], code };
+  return { cookie: cookie + "; " + response.headers.get("Set-Cookie")!.split(";")[0], code, sessionId };
 }
 
 async function createJob(token: string, hostCode: string, idempotencyKey = crypto.randomUUID()): Promise<string> {
@@ -176,6 +186,9 @@ describe("API trust boundaries", () => {
   it("limits new-device creation by a keyed IP hash without storing the address", async () => {
     const responses: Response[] = [];
     for (let attempt = 0; attempt < 21; attempt += 1) {
+      if (attempt > 0 && attempt % 9 === 0) {
+        await env.DB.prepare("DELETE FROM devices").run();
+      }
       responses.push(await initDevice({ ip: "198.51.100.44" }));
     }
     expect(responses.slice(0, 20).every((response) => response.status === 201)).toBe(true);
@@ -534,16 +547,47 @@ describe("API trust boundaries", () => {
     expect(malformed.status).toBe(422);
   });
 
-  it("isolates print queues across different host codes and supports code rotation", async () => {
+  it("allows only 1 active printer host at a time and isolates queues after handoff with code rotation", async () => {
     const sender = await senderSession();
     const hostA = await printerSession();
-    const hostB = await printerSession();
     const jobA = await createJob(sender, hostA.code);
 
+    const desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36";
+    const blockedHostInit = await initDevice({ ip: "198.51.100.77", userAgent: desktopUa });
+    const blockedCookie = blockedHostInit.headers.get("Set-Cookie")?.split(";", 1)[0] ?? "";
+    const blockedReg = await callApi("/api/printer/register", {
+      method: "POST",
+      headers: { Cookie: blockedCookie, "User-Agent": desktopUa },
+      body: JSON.stringify({ session_id: "b".repeat(32), force: true }),
+    });
+    expect(blockedReg.status).toBe(409);
+    expect((await blockedReg.json()).error.code).toBe("PRINTER_BUSY");
+
+    await callApi("/api/printer/release", {
+      method: "POST",
+      headers: { Cookie: hostA.cookie, "X-Printer-Session": hostA.sessionId },
+      body: JSON.stringify({ session_id: hostA.sessionId }),
+    });
+
+    const hostB = await printerSession();
     const claimB = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: hostB.cookie } });
     expect((await claimB.json()).data.job).toBeNull();
 
-    const rotated = await callApi("/api/printer/rotate-code", { method: "POST", headers: { Cookie: hostA.cookie }, body: "{}" });
+    await callApi("/api/printer/release", {
+      method: "POST",
+      headers: { Cookie: hostB.cookie, "X-Printer-Session": hostB.sessionId },
+      body: JSON.stringify({ session_id: hostB.sessionId }),
+    });
+
+    const reclaimed = await callApi("/api/printer/register", {
+      method: "POST",
+      headers: { Cookie: hostA.cookie.split("; ")[0], "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" },
+      body: JSON.stringify({ session_id: hostA.sessionId }),
+    });
+    expect(reclaimed.status).toBe(201);
+    const nextHostCookie = `${hostA.cookie.split("; ")[0]}; ${reclaimed.headers.get("Set-Cookie")!.split(";", 1)[0]}`;
+
+    const rotated = await callApi("/api/printer/rotate-code", { method: "POST", headers: { Cookie: nextHostCookie }, body: "{}" });
     expect(rotated.status).toBe(200);
     const nextCode = (await rotated.json()).data.code as string;
     expect(nextCode).toMatch(/^[A-HJ-KM-NP-Z2-9]{6}$/);
@@ -553,7 +597,7 @@ describe("API trust boundaries", () => {
     const newStatus = await callApi(`/api/status?code=${nextCode}`);
     expect((await newStatus.json()).data.active).toBe(true);
 
-    const claimA = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: hostA.cookie } });
+    const claimA = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: nextHostCookie } });
     expect((await claimA.json()).data.job.id).toBe(jobA);
   });
 

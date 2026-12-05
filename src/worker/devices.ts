@@ -3,12 +3,12 @@ import { authenticatedAccessEmail, isAccessConfigured, isAdminEmail } from "./ac
 import { hmacHex, validPairSecret } from "./pair-codes";
 import { errorResponse, jsonResponse, readJsonObject } from "./http";
 import { hashToken, newId, newOpaqueToken } from "./security";
-import type { DevicePrincipal, DeviceRow, Env } from "./types";
+import { MAX_TOTAL_DEVICES, type DevicePrincipal, type DeviceRow, type Env } from "./types";
 
 export const DEVICE_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
 const COOKIE_RENEW_THRESHOLD_SECONDS = 300 * 24 * 60 * 60;
 const COOKIE_RENEW_INTERVAL_SECONDS = 24 * 60 * 60;
-const MAX_DEVICES = 500;
+const MAX_DEVICES = MAX_TOTAL_DEVICES;
 const DEVICE_INIT_LIMIT = 20;
 const DEVICE_INIT_WINDOW_SECONDS = 60 * 60;
 
@@ -190,7 +190,7 @@ export async function initializeDevice(request: Request, env: Env, now = Math.fl
     now,
     MAX_DEVICES,
   ).first<DeviceRow>();
-  if (!row) return errorResponse("DEVICE_LIMIT_REACHED", "Đã đạt giới hạn số thiết bị.", 429);
+  if (!row) return errorResponse("DEVICE_LIMIT_REACHED", "Quá tải thiết bị: tối đa 10 thiết bị (gồm 1 máy chủ và 9 máy con).", 429);
 
   const response = jsonResponse({ initialized: true }, 201);
   response.headers.append("Set-Cookie", makeDeviceCookie(request, env, token));

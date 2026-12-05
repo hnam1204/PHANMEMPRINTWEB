@@ -25,14 +25,14 @@ async function code() { return (await (await call("/api/admin/pair-codes", "", "
 async function paired() { const d = await device(); expect((await call("/api/printer/pair", d.cookie, "POST", { code: await code() })).status).toBe(200); return d; }
 
 describe("device lifecycle integration", () => {
-  it("caps the device table atomically at 500 even across concurrent requests", async () => {
+  it("caps the device table atomically at 10 even across concurrent requests", async () => {
     const d = await device();
-    await env.DB.prepare(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<498)
+    await env.DB.prepare(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<8)
       INSERT INTO devices (id, token_hash, label, auto_label, device_type, first_seen, last_seen, cookie_expires_at, cookie_refreshed_at)
       SELECT 'fixture-'||x, 'fixture-hash-'||x, 'Fixture', 'Fixture', 'unknown', 1, 1, 9999999999, 1 FROM n`).run();
     const results = await Promise.all([call("/api/device/init", "", "POST"), call("/api/device/init", "", "POST")]);
     expect(results.map(r => r.status).sort()).toEqual([201, 429]);
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM devices").first<{ n: number }>())?.n).toBe(500);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM devices").first<{ n: number }>())?.n).toBe(10);
     expect((await call("/api/device/init", d.cookie, "POST")).status).toBe(200);
   });
   it("revokes older codes and consumes a code only once under concurrency", async () => {

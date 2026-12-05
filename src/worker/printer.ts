@@ -39,6 +39,19 @@ export async function registerPrinter(
   const tokenHash = await hashToken(token);
   const leaseExpiresAt = now + PRINTER_LEASE_SECONDS;
 
+  const otherActive = await env.DB.prepare(
+    "SELECT id, host_name FROM printer_hosts WHERE device_id != ? AND lease_expires_at > ? ORDER BY lease_expires_at DESC LIMIT 1",
+  ).bind(device.id, now).first<{ id: string; host_name: string }>();
+  if (otherActive) {
+    return new Response(JSON.stringify({
+      error: {
+        code: "PRINTER_BUSY",
+        message: `Hệ thống chỉ cho phép 1 máy chủ hoạt động. Máy chủ đang mở: ${otherActive.host_name}.`,
+        holderHost: otherActive.host_name,
+      },
+    }), { status: 409, headers: { ...securityHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+  }
+
   const existing = await env.DB.prepare(
     "SELECT * FROM printer_hosts WHERE device_id = ? LIMIT 1",
   ).bind(device.id).first<PrinterHostRow>();
@@ -366,7 +379,7 @@ export async function printerJobFile(
   if (!job || job.host_id !== auth.hostId) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   if (job.expires_at <= now) {
     await purgeExpiredJob(env, job, now, ctx);
-    return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
+    return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 5 phút.", 410);
   }
   if (job.status !== "CLAIMED" && job.status !== "PRINTING" && job.status !== "UNCERTAIN") {
     return errorResponse("JOB_CONFLICT", "Lệnh chưa được máy chủ nhận.", 409);

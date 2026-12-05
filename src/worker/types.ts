@@ -87,7 +87,10 @@ export interface DevicePrincipal {
   tokenHash: string;
 }
 
-export const JOB_TTL_SECONDS = 20 * 60;
+export const JOB_TTL_SECONDS = 5 * 60;
+export const MAX_TOTAL_DEVICES = 10;
+export const MAX_ACTIVE_HOSTS = 1;
+export const MAX_CONNECTED_SENDERS = MAX_TOTAL_DEVICES - MAX_ACTIVE_HOSTS;
 export const PRINTER_LEASE_SECONDS = 90;
 export const JOB_LEASE_SECONDS = 60;
 export const MAX_CLAIM_ATTEMPTS = 3;

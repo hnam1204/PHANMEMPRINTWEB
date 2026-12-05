@@ -621,7 +621,7 @@ export function Printer({
           <div className="host-code-main">
             <span className="eyebrow">Mã máy chủ cho máy con nhập</span>
             <strong className="host-code-value" aria-label={`Mã máy chủ ${hostCode}`}>{formattedCode}</strong>
-            <p>Máy con mở trang gửi và nhập mã này để đẩy lệnh trực tiếp vào máy in. Dữ liệu tự xóa sau 20 phút.</p>
+            <p>Máy con mở trang gửi và nhập mã này để đẩy lệnh trực tiếp vào máy in. Tối đa 1 máy chủ + 9 máy con · tự xóa sạch sau 5 phút.</p>
           </div>
           <div className="host-code-actions">
             <button type="button" className={`button ${directOpen ? "button-primary" : "button-outline"}`} onClick={() => setDirectOpen((prev) => !prev)}>
@@ -787,7 +787,7 @@ export function Printer({
               <div className="stat-item"><span>Đang chờ</span><strong>{overview?.queued ?? 0}</strong></div>
               <div className="stat-item"><span>Hoàn thành hôm nay</span><strong>{overview?.completedToday ?? 0}</strong></div>
               <div className="stat-item"><span>Cần kiểm tra</span><strong className={overview?.attention ? "stat-warning" : ""}>{overview?.attention ?? 0}</strong></div>
-              <div className="stat-item"><span>Thiết bị đã kết nối</span><strong>{connectedSenders}</strong></div>
+              <div className="stat-item"><span>Thiết bị đã kết nối</span><strong>{connectedSenders} / 9</strong></div>
             </section>
 
             <section className="panel printer-log" aria-labelledby="printer-jobs-heading">
@@ -803,7 +803,7 @@ export function Printer({
                 </div>
               </div>
               {listedJobs.length === 0 ? (
-                <p className="empty-state">{jobFilter === "active" ? "Không có lệnh đang chờ xử lý." : "Chưa có lệnh in trong 20 phút gần đây."}</p>
+                <p className="empty-state">{jobFilter === "active" ? "Không có lệnh đang chờ xử lý." : "Chưa có lệnh in trong 5 phút gần đây."}</p>
               ) : (
                 <div className="job-list">{listedJobs.map((job) => <JobRow
                   key={job.id}

@@ -201,7 +201,7 @@ export function Send({
       setFile(null);
       attempt.current = null;
       setJobs((prev) => [created.data.job, ...prev.filter((job) => job.id !== created.data.job.id)]);
-      setMessage("Đã gửi lệnh in tới máy chủ. Tự động xóa sau 20 phút.");
+      setMessage("Đã gửi lệnh in tới máy chủ. Tự động xóa sau 5 phút.");
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -458,7 +458,7 @@ export function Send({
               Huỷ tệp
             </button>
           </div>
-          <p className="form-footnote">Tự động xóa sạch khỏi hệ thống sau 20 phút.</p>
+          <p className="form-footnote">Tự động xóa sạch khỏi hệ thống sau 5 phút.</p>
         </form>
       </div>
 
@@ -485,7 +485,7 @@ export function Send({
         {visibleJobs.length === 0 ? (
           <p className="empty-state">
             {jobs.length === 0
-              ? "Chưa có lệnh in nào trong 20 phút gần đây."
+              ? "Chưa có lệnh in nào trong 5 phút gần đây."
               : "Không có lệnh in phù hợp bộ lọc này."}
           </p>
         ) : (

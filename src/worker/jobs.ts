@@ -334,7 +334,7 @@ export async function createJob(
     if (existing.payload_hash !== payloadHash) {
       return errorResponse("IDEMPOTENCY_CONFLICT", "Mã gửi lặp đã được dùng cho nội dung khác.", 409);
     }
-    if (existing.expires_at <= now) return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
+    if (existing.expires_at <= now) return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 5 phút.", 410);
     return jsonResponse({ job: publicJob(existing) });
   }
 
@@ -453,7 +453,7 @@ export async function getSenderJob(
   if (!job) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   if (job.expires_at <= now) {
     await purgeExpiredJob(env, job, now, ctx);
-    return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
+    return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 5 phút.", 410);
   }
   return jsonResponse({ job: publicJob(job) });
 }
@@ -473,7 +473,7 @@ export async function getSenderJobFile(
   if (!job) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   if (job.expires_at <= now) {
     await purgeExpiredJob(env, job, now, ctx);
-    return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
+    return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 5 phút.", 410);
   }
   if (job.file_deleted_at !== null || job.status === "COMPLETED" || job.status === "CANCELLED" || job.status === "EXPIRED") {
     return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
@@ -517,7 +517,7 @@ export async function cancelSenderJob(
   ).bind(id, sender.id).first<JobRow>();
   if (!current) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   const result = await transitionJob(env, { kind: "move", jobId: id, to: "CANCELLED", now });
-  if (result.kind === "expired") return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
+  if (result.kind === "expired") return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 5 phút.", 410);
   if (result.kind !== "ok") return errorResponse("JOB_CONFLICT", "Không thể hủy lệnh đang được xử lý.", 409);
   await deleteJobFile(env, result.job, now).catch(() => {
     console.error(JSON.stringify({ level: "error", code: "JOB_FILE_DELETE_DEFERRED" }));

@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { getFileStorage } from "./file-storage";
 import { connectPostgres } from "./postgres";
-import type { Env } from "./types";
+import { MAX_CONNECTED_SENDERS, type Env } from "./types";
 
 export interface HubEvent {
   type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "senders:count";
@@ -78,6 +78,17 @@ export class PrintHub extends DurableObject<Env> {
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       const role = url.searchParams.get("role") === "printer" ? "printer" : "sender";
       const deviceId = url.searchParams.get("deviceId") ?? "";
+      if (role === "sender") {
+        const alreadyConnected = deviceId ? this.ctx.getWebSockets(`device:${deviceId}`).length > 0 : false;
+        if (!alreadyConnected && this.countSenderDevices() >= MAX_CONNECTED_SENDERS) {
+          return new Response(JSON.stringify({
+            error: {
+              code: "SENDER_LIMIT_REACHED",
+              message: `Quá tải máy con: chỉ cho phép tối đa ${MAX_CONNECTED_SENDERS} máy con kết nối cùng lúc.`,
+            },
+          }), { status: 429, headers: { "Content-Type": "application/json; charset=utf-8" } });
+        }
+      }
       const tags = [`role:${role}`];
       if (deviceId) tags.push(`device:${deviceId}`);
 

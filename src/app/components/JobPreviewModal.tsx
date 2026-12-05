@@ -64,7 +64,7 @@ export function JobPreviewModal({
       ) : (
         <p className="notice notice-warning">
           {expired
-            ? "Tệp đã hết hạn sau 20 phút hoặc đã được xóa sau khi hoàn tất/hủy. Chỉ còn lưu thông tin và cấu hình lệnh in."
+            ? "Tệp đã hết hạn sau 5 phút hoặc đã được xóa sau khi hoàn tất/hủy. Chỉ còn lưu thông tin và cấu hình lệnh in."
             : "Lệnh đang chờ trong hàng đợi — tệp sẽ hiển thị ngay khi máy chủ nhận lệnh."}
         </p>
       )}
