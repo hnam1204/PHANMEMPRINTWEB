@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { useHubSocket } from "../realtime";
 import { apiRequest, errorMessage, type Job, type JobStatus, type UserRole } from "../types";
@@ -13,6 +14,7 @@ function readStoredHostCode(): string {
 
 export function JobsPage({ mode, role }: { mode: "queue" | "history"; role: UserRole }) {
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [previewJob, setPreviewJob] = useState<Job | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const hostCode = role === "sender" ? readStoredHostCode() : "";
@@ -87,17 +89,24 @@ export function JobsPage({ mode, role }: { mode: "queue" | "history"; role: User
           <div className="job-list">{visibleJobs.map((job) => <JobRow
             key={job.id}
             job={job}
-            actions={role === "sender" && job.status === "QUEUED" ? (
-              <button className="button button-small button-danger" onClick={() => void cancel(job.id)}>Hủy lệnh</button>
-            ) : role === "printer" && job.status === "UNCERTAIN" ? (
+            actions={(
               <div className="job-action-group">
-                <button className="button button-small button-outline" onClick={() => void resolveUncertain(job.id, "COMPLETED")}>Xác nhận đã in</button>
-                <button className="button button-small button-danger" onClick={() => void resolveUncertain(job.id, "FAILED")}>Xác nhận chưa in</button>
+                <button type="button" className="button button-small button-outline" onClick={() => setPreviewJob(job)}>Xem bản in</button>
+                {role === "sender" && job.status === "QUEUED" && (
+                  <button type="button" className="button button-small button-danger" onClick={() => void cancel(job.id)}>Hủy lệnh</button>
+                )}
+                {role === "printer" && job.status === "UNCERTAIN" && (
+                  <>
+                    <button type="button" className="button button-small button-outline" onClick={() => void resolveUncertain(job.id, "COMPLETED")}>Xác nhận đã in</button>
+                    <button type="button" className="button button-small button-danger" onClick={() => void resolveUncertain(job.id, "FAILED")}>Xác nhận chưa in</button>
+                  </>
+                )}
               </div>
-            ) : undefined}
+            )}
           />)}</div>
         )}
       </section>
+      {previewJob && <JobPreviewModal job={previewJob} role={role} onClose={() => setPreviewJob(null)} />}
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FileDrop } from "../components/FileDrop";
+import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { useHubSocket } from "../realtime";
 import { apiRequest, errorMessage, formatBytes, type Job, type JobStatus, type PrintSettings } from "../types";
@@ -54,6 +55,7 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
   const [moreOpen, setMoreOpen] = useState(true);
 
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [previewJob, setPreviewJob] = useState<Job | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -403,9 +405,14 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
         {recent.length === 0 ? (
           <p className="empty-state">Chưa có lệnh in. Nhập mã máy chủ và chọn một tệp để bắt đầu.</p>
         ) : (
-          <div className="job-list">{recent.map((job) => <JobRow key={job.id} job={job} />)}</div>
+          <div className="job-list">{recent.map((job) => <JobRow
+            key={job.id}
+            job={job}
+            actions={<button type="button" className="button button-small button-outline" onClick={() => setPreviewJob(job)}>Xem bản in</button>}
+          />)}</div>
         )}
       </section>
+      {previewJob && <JobPreviewModal job={previewJob} role="sender" onClose={() => setPreviewJob(null)} />}
     </section>
   );
 }

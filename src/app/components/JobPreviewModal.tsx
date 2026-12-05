@@ -1,0 +1,55 @@
+import { Modal } from "./Modal";
+import { StatusBadge } from "./StatusBadge";
+import { printerSessionId } from "../device";
+import { formatBytes, formatPrintSummary, formatTime, type Job, type UserRole } from "../types";
+
+const DELETED_STATUSES = new Set(["COMPLETED", "CANCELLED", "EXPIRED"]);
+
+export function JobPreviewModal({
+  job,
+  role,
+  onClose,
+}: {
+  job: Job;
+  role: UserRole;
+  onClose: () => void;
+}) {
+  const now = Math.floor(Date.now() / 1000);
+  const expired = job.expiresAt <= now || DELETED_STATUSES.has(job.status);
+  const printerCanStream = role === "printer" && ["CLAIMED", "PRINTING", "UNCERTAIN"].includes(job.status);
+  const canStreamFile = !expired && (role === "sender" || printerCanStream);
+  const fileUrl = role === "sender"
+    ? `/api/jobs/${job.id}/file`
+    : `/api/printer/jobs/${job.id}/file?session_id=${printerSessionId}`;
+
+  return (
+    <Modal title="Chi tiết bản in" onClose={onClose}>
+      <div className="job-preview-meta">
+        <div className="job-preview-head">
+          <strong>{job.fileName}</strong>
+          <StatusBadge status={job.status} />
+        </div>
+        <p className="job-preview-sub">
+          {job.hostName} · Gửi lúc {formatTime(job.createdAt)} · {formatBytes(job.sizeBytes)}
+        </p>
+        <p className="job-preview-config">{formatPrintSummary(job)}</p>
+      </div>
+
+      {canStreamFile ? (
+        <div className={`modal-preview-wrap${job.colorMode === "MONO" ? " is-mono" : ""}`}>
+          {job.contentType.startsWith("image/") ? (
+            <img className="modal-preview-img" src={fileUrl} alt={`Xem bản in ${job.fileName}`} />
+          ) : (
+            <iframe className="modal-preview-frame" src={fileUrl} title={`Xem bản in ${job.fileName}`} />
+          )}
+        </div>
+      ) : (
+        <p className="notice notice-warning">
+          {expired
+            ? "Tệp đã hết hạn sau 20 phút hoặc đã được xóa sau khi hoàn tất/hủy. Chỉ còn lưu thông tin và cấu hình lệnh in."
+            : "Lệnh đang chờ trong hàng đợi — tệp sẽ hiển thị ngay khi máy chủ nhận lệnh."}
+        </p>
+      )}
+    </Modal>
+  );
+}

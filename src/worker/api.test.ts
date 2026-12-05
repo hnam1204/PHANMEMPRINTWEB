@@ -561,4 +561,22 @@ describe("API trust boundaries", () => {
     expect(job.printSettings.pagesPerSheet).toBe(4);
     expect(job.printSettings.duplex).toBe("long-edge");
   });
+
+  it("streams a queued job file only to its owner sender until expired or deleted", async () => {
+    const sender = await senderSession();
+    const other = await senderSession();
+    const printer = await printerSession();
+    const jobId = await createJob(sender, printer.code);
+
+    const own = await callApi(`/api/jobs/${jobId}/file`, { headers: { Cookie: sender } });
+    expect(own.status).toBe(200);
+    expect(own.headers.get("Content-Type")).toBe("application/pdf");
+
+    const stolen = await callApi(`/api/jobs/${jobId}/file`, { headers: { Cookie: other } });
+    expect(stolen.status).toBe(404);
+
+    await callApi(`/api/jobs/${jobId}/cancel`, { method: "POST", headers: { Cookie: sender } });
+    const afterCancel = await callApi(`/api/jobs/${jobId}/file`, { headers: { Cookie: sender } });
+    expect(afterCancel.status).toBe(410);
+  });
 });

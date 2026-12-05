@@ -1,6 +1,6 @@
 import { detectPrintFileType } from "../shared/magic";
 import type { JobStatus } from "../shared/domain";
-import { errorResponse, jsonResponse } from "./http";
+import { errorResponse, jsonResponse, securityHeaders } from "./http";
 import { notifyHub } from "./hub";
 import { normalizePairCode } from "./pair-codes";
 import { hashToken, newId } from "./security";
@@ -421,6 +421,52 @@ export async function getSenderJob(
     return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
   }
   return jsonResponse({ job: publicJob(job) });
+}
+
+export async function getSenderJobFile(
+  env: Env,
+  sender: DevicePrincipal,
+  id: string,
+  now = Math.floor(Date.now() / 1000),
+): Promise<Response> {
+  if (!JOB_ID_PATTERN.test(id)) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
+  const job = await env.DB.prepare(
+    "SELECT * FROM print_jobs WHERE id = ? AND sender_session_id = ? LIMIT 1",
+  ).bind(id, sender.id).first<JobRow>();
+  if (!job) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
+  if (job.expires_at <= now) {
+    if (job.status !== "COMPLETED" && job.status !== "CANCELLED" && job.status !== "EXPIRED") {
+      await transitionJob(env, { kind: "move", jobId: id, to: "EXPIRED", now });
+    }
+    await deleteJobFile(env, job, now).catch(() => undefined);
+    return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
+  }
+  if (job.file_deleted_at !== null || job.status === "COMPLETED" || job.status === "CANCELLED" || job.status === "EXPIRED") {
+    return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
+  }
+  return buildJobFileResponse(env, job);
+}
+
+export async function buildJobFileResponse(env: Env, job: JobRow): Promise<Response> {
+  let file: ReadableStream<Uint8Array> | null;
+  try {
+    file = await getFileStorage(env).get(job.file_key);
+  } catch {
+    return errorResponse("STORAGE_UNAVAILABLE", "Không thể đọc tệp tạm thời.", 503);
+  }
+  if (!file) return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
+
+  const headers = new Headers({
+    ...securityHeaders,
+    "Content-Type": job.content_type,
+    "Content-Length": String(job.size_bytes),
+    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(job.file_name)}`,
+    "Cache-Control": "no-store, private, max-age=0",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'",
+    "Cross-Origin-Resource-Policy": "same-origin",
+  });
+  return new Response(file, { headers });
 }
 
 export async function cancelSenderJob(

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiRequest, errorMessage, formatPrintSummary, formatTime, type Job } from "../types";
 import { copyText, printerSessionId } from "../device";
 import { useHubSocket } from "../realtime";
+import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 
@@ -74,6 +75,7 @@ export function Printer({
   const [ready, setReady] = useState(false);
   const [hostCode, setHostCode] = useState("");
   const [overview, setOverview] = useState<PrinterSyncResponse | null>(null);
+  const [previewJob, setPreviewJob] = useState<Job | null>(null);
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [documentLoaded, setDocumentLoaded] = useState(false);
   const [autoPrint, setAutoPrint] = useState(() => readBoolPref("etp:auto_print", true));
@@ -555,12 +557,17 @@ export function Printer({
                 <div className="job-list">{activeJobs.slice(0, 6).map((job) => <JobRow
                   key={job.id}
                   job={job}
-                  actions={job.status === "UNCERTAIN" ? (
+                  actions={(
                     <div className="job-action-group">
-                      <button className="button button-small button-outline" disabled={pending} onClick={() => void resolveUncertain(job.id, "COMPLETED")}>Xác nhận đã in</button>
-                      <button className="button button-small button-danger" disabled={pending} onClick={() => void resolveUncertain(job.id, "FAILED")}>Xác nhận chưa in</button>
+                      <button type="button" className="button button-small button-subtle" onClick={() => setPreviewJob(job)}>Xem bản in</button>
+                      {job.status === "UNCERTAIN" && (
+                        <>
+                          <button className="button button-small button-outline" disabled={pending} onClick={() => void resolveUncertain(job.id, "COMPLETED")}>Xác nhận đã in</button>
+                          <button className="button button-small button-danger" disabled={pending} onClick={() => void resolveUncertain(job.id, "FAILED")}>Xác nhận chưa in</button>
+                        </>
+                      )}
                     </div>
-                  ) : undefined}
+                  )}
                 />)}</div>
               )}
             </section>
@@ -572,6 +579,7 @@ export function Printer({
           </div>
         </div>
       )}
+      {previewJob && <JobPreviewModal job={previewJob} role="printer" onClose={() => setPreviewJob(null)} />}
     </main>
   );
 }

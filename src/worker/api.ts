@@ -13,7 +13,7 @@ import {
   syncPrinter,
   updatePrinterJobStatus,
 } from "./printer";
-import { cancelSenderJob, createJob, getSenderJob, listSenderJobs } from "./jobs";
+import { cancelSenderJob, createJob, getSenderJob, getSenderJobFile, listSenderJobs } from "./jobs";
 import { getCurrentDevice, initializeDevice } from "./devices";
 import { authenticateDevice } from "./devices";
 import { handlePairingApi } from "./pairing";
@@ -110,12 +110,13 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
     return listSenderJobs(env, device);
   }
 
-  let match = /^\/api\/jobs\/([^/]+)(?:\/(cancel))?$/.exec(url.pathname);
+  let match = /^\/api\/jobs\/([^/]+)(?:\/(cancel|file))?$/.exec(url.pathname);
   if (match) {
     const id = decodeURIComponent(match[1]);
     const device = await authenticateDevice(request, env);
     if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);
     if (request.method === "POST" && match[2] === "cancel") return cancelSenderJob(env, device, id, undefined, ctx);
+    if (request.method === "GET" && match[2] === "file") return getSenderJobFile(env, device, id);
     if (request.method === "GET" && !match[2]) return getSenderJob(env, device, id);
   }
 

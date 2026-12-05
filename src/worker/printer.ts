@@ -3,11 +3,10 @@ import { notifyHub } from "./hub";
 import { cookieValue, hashToken, newId, newOpaqueToken, sessionCookie } from "./security";
 import { parseUserAgent } from "./ua";
 import { authenticateDevice, isSupportedPrinter } from "./devices";
-import { findJob, deleteJobFile, publicJob } from "./jobs";
+import { findJob, deleteJobFile, publicJob, buildJobFileResponse } from "./jobs";
 import { generatePairCode } from "./pair-codes";
 import { transitionJob } from "./state";
 import { PRINTER_LEASE_SECONDS, type Env, type JobRow, type PrinterHostRow } from "./types";
-import { getFileStorage } from "./file-storage";
 
 const SESSION_ID_PATTERN = /^[a-f0-9]{32,64}$/i;
 
@@ -303,26 +302,8 @@ export async function printerJobFile(
     await deleteJobFile(env, job, now).catch(() => undefined);
     return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
   }
-  if (job.status !== "CLAIMED" && job.status !== "PRINTING") {
+  if (job.status !== "CLAIMED" && job.status !== "PRINTING" && job.status !== "UNCERTAIN") {
     return errorResponse("JOB_CONFLICT", "Lệnh chưa được máy chủ nhận.", 409);
   }
-  let file: ReadableStream<Uint8Array> | null;
-  try {
-    file = await getFileStorage(env).get(job.file_key);
-  } catch {
-    return errorResponse("STORAGE_UNAVAILABLE", "Không thể đọc tệp tạm thời.", 503);
-  }
-  if (!file) return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
-
-  const headers = new Headers({
-    ...securityHeaders,
-    "Content-Type": job.content_type,
-    "Content-Length": String(job.size_bytes),
-    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(job.file_name)}`,
-    "Cache-Control": "no-store, private, max-age=0",
-    "X-Frame-Options": "SAMEORIGIN",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'",
-    "Cross-Origin-Resource-Policy": "same-origin",
-  });
-  return new Response(file, { headers });
+  return buildJobFileResponse(env, job);
 }
