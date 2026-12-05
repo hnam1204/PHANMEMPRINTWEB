@@ -3,7 +3,13 @@ import { authenticatedAccessEmail, isAccessConfigured, isAdminEmail } from "./ac
 import { hmacHex, validPairSecret } from "./pair-codes";
 import { errorResponse, jsonResponse, readJsonObject } from "./http";
 import { hashToken, newId, newOpaqueToken } from "./security";
-import { MAX_TOTAL_DEVICES, type DevicePrincipal, type DeviceRow, type Env } from "./types";
+import {
+  DEVICE_STALE_RECLAIM_SECONDS,
+  MAX_TOTAL_DEVICES,
+  type DevicePrincipal,
+  type DeviceRow,
+  type Env,
+} from "./types";
 
 export const DEVICE_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
 const COOKIE_RENEW_THRESHOLD_SECONDS = 300 * 24 * 60 * 60;
@@ -169,7 +175,7 @@ export async function initializeDevice(request: Request, env: Env, now = Math.fl
   const id = newId();
   const firstEmail = await authenticatedAccessEmail(request, env);
   const browserInfo = readDeviceHeaders(request, touchPoints);
-  const row = await env.DB.prepare(
+  const insertDevice = () => env.DB.prepare(
     `INSERT INTO devices (
        id, token_hash, label, auto_label, os, browser, device_type,
        printer_paired, first_email, first_seen, last_seen, cookie_expires_at, cookie_refreshed_at
@@ -190,6 +196,27 @@ export async function initializeDevice(request: Request, env: Env, now = Math.fl
     now,
     MAX_DEVICES,
   ).first<DeviceRow>();
+
+  let row = await insertDevice();
+  if (!row) {
+    const staleCutoff = now - DEVICE_STALE_RECLAIM_SECONDS;
+    const stale = await env.DB.prepare(
+      `SELECT id FROM devices
+       WHERE printer_paired = 0
+         AND last_seen <= ?
+         AND id NOT IN (SELECT device_id FROM printer_hosts WHERE lease_expires_at > ?)
+         AND id NOT IN (SELECT device_id FROM print_jobs WHERE device_id IS NOT NULL AND expires_at > ?)
+       ORDER BY last_seen ASC
+       LIMIT 1`,
+    ).bind(staleCutoff, now, now).first<{ id: string }>();
+    if (stale) {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM printer_hosts WHERE device_id = ? AND lease_expires_at <= ?").bind(stale.id, now),
+        env.DB.prepare("DELETE FROM devices WHERE id = ? AND last_seen <= ?").bind(stale.id, staleCutoff),
+      ]);
+      row = await insertDevice();
+    }
+  }
   if (!row) return errorResponse("DEVICE_LIMIT_REACHED", "Quá tải thiết bị: tối đa 10 thiết bị (gồm 1 máy chủ và 9 máy con).", 429);
 
   const response = jsonResponse({ initialized: true }, 201);

@@ -760,6 +760,10 @@ describe("API trust boundaries", () => {
     expect(newStatus.data.active).toBe(true);
     expect(newStatus.data.code).toBe(rotatedCode);
 
+    const publicStatus = await (await callApi("/api/status")).json();
+    expect(publicStatus.data.active).toBe(true);
+    expect(publicStatus.data.code).toBeUndefined();
+
     const jobId = await createJob(senderCookie, rotatedCode!);
     expect(jobId).toBeTruthy();
     await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?")

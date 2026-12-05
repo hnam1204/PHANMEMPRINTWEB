@@ -110,7 +110,7 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
     env.DB.prepare("DELETE FROM pair_codes WHERE (used_at IS NOT NULL AND used_at <= ?) OR expires_at <= ?").bind(now - 604800, now - 604800),
     env.DB.prepare("DELETE FROM rate_limits WHERE COALESCE(locked_until, window_start + 3600) <= ?").bind(now),
     env.DB.prepare("DELETE FROM printer_hosts WHERE lease_expires_at < ?").bind(now - 7 * 86400),
-    env.DB.prepare("DELETE FROM devices WHERE printer_paired = 0 AND last_seen < ?").bind(now - 90 * 86400),
+    env.DB.prepare("DELETE FROM devices WHERE printer_paired = 0 AND last_seen < ?").bind(now - 7 * 86400),
   ]);
   return summary;
 }

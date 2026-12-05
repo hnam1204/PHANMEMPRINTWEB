@@ -44,9 +44,9 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
       });
     }
     const host = await env.DB.prepare(
-      "SELECT code, host_name FROM printer_hosts WHERE lease_expires_at > ? ORDER BY lease_expires_at DESC LIMIT 1",
-    ).bind(now).first<Pick<PrinterHostRow, "code" | "host_name">>();
-    return jsonResponse({ active: Boolean(host), printer_host: host?.host_name ?? null, code: host?.code ?? null });
+      "SELECT host_name FROM printer_hosts WHERE lease_expires_at > ? ORDER BY lease_expires_at DESC LIMIT 1",
+    ).bind(now).first<Pick<PrinterHostRow, "host_name">>();
+    return jsonResponse({ active: Boolean(host), printer_host: host?.host_name ?? null });
   }
   if (url.pathname === "/api/device/init" && request.method === "POST") {
     return initializeDevice(request, env);

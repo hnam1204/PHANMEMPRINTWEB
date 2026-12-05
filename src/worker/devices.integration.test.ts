@@ -25,15 +25,26 @@ async function code() { return (await (await call("/api/admin/pair-codes", "", "
 async function paired() { const d = await device(); expect((await call("/api/printer/pair", d.cookie, "POST", { code: await code() })).status).toBe(200); return d; }
 
 describe("device lifecycle integration", () => {
-  it("caps the device table atomically at 10 even across concurrent requests", async () => {
+  it("caps the device table atomically at 10 active devices even across concurrent requests", async () => {
     const d = await device();
+    const now = Math.floor(Date.now() / 1000);
     await env.DB.prepare(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<8)
       INSERT INTO devices (id, token_hash, label, auto_label, device_type, first_seen, last_seen, cookie_expires_at, cookie_refreshed_at)
-      SELECT 'fixture-'||x, 'fixture-hash-'||x, 'Fixture', 'Fixture', 'unknown', 1, 1, 9999999999, 1 FROM n`).run();
+      SELECT 'fixture-'||x, 'fixture-hash-'||x, 'Fixture', 'Fixture', 'unknown', ?, ?, 9999999999, ? FROM n`).bind(now, now, now).run();
     const results = await Promise.all([call("/api/device/init", "", "POST"), call("/api/device/init", "", "POST")]);
     expect(results.map(r => r.status).sort()).toEqual([201, 429]);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM devices").first<{ n: number }>())?.n).toBe(10);
     expect((await call("/api/device/init", d.cookie, "POST")).status).toBe(200);
+  });
+  it("reclaims an inactive stale device row when at the 10-device cap", async () => {
+    await device();
+    const staleNow = Math.floor(Date.now() / 1000) - 3600;
+    await env.DB.prepare(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<9)
+      INSERT INTO devices (id, token_hash, label, auto_label, device_type, first_seen, last_seen, cookie_expires_at, cookie_refreshed_at)
+      SELECT 'stale-'||x, 'stale-hash-'||x, 'Stale', 'Stale', 'unknown', 1, ?, 9999999999, 1 FROM n`).bind(staleNow).run();
+    const fresh = await call("/api/device/init", "", "POST");
+    expect(fresh.status).toBe(201);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM devices").first<{ n: number }>())?.n).toBe(10);
   });
   it("revokes older codes and consumes a code only once under concurrency", async () => {
     const d = await device(); const old = await code(); const current = await code();
