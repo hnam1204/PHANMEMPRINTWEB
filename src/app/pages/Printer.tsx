@@ -458,11 +458,11 @@ export function Printer({
     <main className="single-page">
       <header className="role-topbar">
         <div className="role-topbar-title">
-          <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M7 8V4h10v4M6 17H4.5A1.5 1.5 0 0 1 3 15.5v-5A1.5 1.5 0 0 1 4.5 9h15a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H18" /><rect x="7" y="13.5" width="10" height="6.5" rx="1" /></svg>
-          </span>
+          <div className="brand-logo-badge">
+            <img src="/nhn-logo.png" alt="NHN Software Engineer" width={72} height={50} />
+          </div>
           <div>
-            <p className="eyebrow">Epson Temp Print · Máy chủ</p>
+            <p className="eyebrow">NHN · Epson Temp Print · Máy chủ</p>
             <h1>Máy chủ nhận lệnh in</h1>
             <p className="topbar-meta">{hostName}{printerLabel ? ` · ${printerLabel}` : ""}</p>
           </div>

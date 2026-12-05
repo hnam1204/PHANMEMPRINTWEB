@@ -395,6 +395,27 @@ a { color: inherit; text-decoration: none; }
 }
 
 /* Unified Single-Page Role Layout */
+.brand-hero-logo {
+  display: block;
+  width: clamp(135px, 24vw, 185px);
+  height: auto;
+  margin: 0 auto 0.75rem;
+}
+.brand-logo-badge {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0.32rem 0.55rem;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.brand-logo-badge img {
+  display: block;
+  width: 68px;
+  height: auto;
+}
 .brand-mark {
   display: grid;
   flex: 0 0 auto;

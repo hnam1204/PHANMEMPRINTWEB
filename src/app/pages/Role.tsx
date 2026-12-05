@@ -33,6 +33,7 @@ export function Role({ me, previous, onSelect }: { me: Me; previous: UserRole | 
   const [role, setRole] = useState<UserRole | null>(validPrevious ? previous : null);
   return <main className="role-page">
     <header className="role-heading">
+      <img className="brand-hero-logo" src="/nhn-logo.png" alt="NHN Software Engineer" width={180} height={126} />
       <p className="eyebrow">Epson Temp Print</p>
       <h1>Thiết bị này dùng để làm gì?</h1>
       <p>Chọn vai trò để kết nối và in tài liệu qua mã máy chủ.</p>
