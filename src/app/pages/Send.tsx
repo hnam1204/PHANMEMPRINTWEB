@@ -277,7 +277,7 @@ export function Send({
         <div className="role-topbar-actions">
           <span className={`connection-pill${printerReady ? " is-ready" : ""}`}>
             <span className="connection-dot" aria-hidden="true" />
-            {statusLabel}{normalizedCode.length === 6 ? (wsConnected ? " · Realtime" : " · Polling") : ""}
+            {statusLabel}
           </span>
           <button type="button" className="button button-small button-subtle" onClick={onChangeRole}>Đổi vai trò</button>
         </div>

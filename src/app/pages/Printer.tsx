@@ -15,6 +15,7 @@ interface PrinterSyncResponse {
   queued: number;
   attention: number;
   completedToday: number;
+  connectedSenders: number;
   jobs: Job[];
   claimedJob: Job | null;
 }
@@ -59,6 +60,7 @@ export function Printer({
   const [ready, setReady] = useState(false);
   const [hostCode, setHostCode] = useState("");
   const [overview, setOverview] = useState<PrinterSyncResponse | null>(null);
+  const [connectedSenders, setConnectedSenders] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [jobFilter, setJobFilter] = useState<PrinterJobFilter>("active");
   const [previewJob, setPreviewJob] = useState<Job | null>(null);
@@ -94,6 +96,7 @@ export function Printer({
         const response = await apiRequest<{ data: PrinterSyncResponse }>("/api/printer/sync", { method: "POST" });
         const data = response.data;
         setOverview(data);
+        if (typeof data.connectedSenders === "number") setConnectedSenders(data.connectedSenders);
         setLastSyncedAt(Math.floor(Date.now() / 1000));
         if (data.code) setHostCode(data.code);
         setReady(true);
@@ -121,6 +124,8 @@ export function Printer({
     useCallback((event) => {
       if (event.type === "job:queued" || event.type === "job:updated") {
         void syncQueue();
+      } else if (event.type === "senders:count" && typeof event.count === "number") {
+        setConnectedSenders(event.count);
       } else if (event.type === "job:purged" && event.jobId) {
         const purgedId = event.jobId;
         if (printingJobRef.current?.id === purgedId) {
@@ -417,6 +422,7 @@ export function Printer({
     try {
       const res = await apiRequest<{ data: { code: string } }>("/api/printer/rotate-code", { method: "POST" });
       setHostCode(res.data.code);
+      setConnectedSenders(0);
       setMessage("Đã tạo mã máy chủ mới.");
     } catch (cause) {
       setError(errorMessage(cause));
@@ -504,7 +510,7 @@ export function Printer({
           </button>
           <span className={`printer-pill${ready ? " is-ready" : ""}`}>
             <span className="connection-dot" aria-hidden="true" />
-            {ready ? (wsConnected ? "Realtime trực tuyến" : "Đang hoạt động") : "Chưa hoạt động"}
+            {ready ? "Đang hoạt động" : "Chưa hoạt động"}
           </span>
           <button type="button" className="button button-small button-subtle" onClick={() => void handleChangeRole()}>Đổi vai trò</button>
         </div>
@@ -589,7 +595,7 @@ export function Printer({
               <div className="stat-item"><span>Đang chờ</span><strong>{overview?.queued ?? 0}</strong></div>
               <div className="stat-item"><span>Hoàn thành hôm nay</span><strong>{overview?.completedToday ?? 0}</strong></div>
               <div className="stat-item"><span>Cần kiểm tra</span><strong className={overview?.attention ? "stat-warning" : ""}>{overview?.attention ?? 0}</strong></div>
-              <div className="stat-item"><span>Đồng bộ</span><strong className="stat-small">{wsConnected ? "WebSocket tức thời" : "Dự phòng 1,5 giây"}</strong></div>
+              <div className="stat-item"><span>Thiết bị đã kết nối</span><strong>{connectedSenders}</strong></div>
             </section>
 
             <section className="panel printer-log" aria-labelledby="printer-jobs-heading">

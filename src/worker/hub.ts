@@ -4,11 +4,12 @@ import { connectPostgres } from "./postgres";
 import type { Env } from "./types";
 
 export interface HubEvent {
-  type: "job:queued" | "job:updated" | "job:purged" | "host:status";
+  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "senders:count";
   jobId?: string;
   status?: string;
   active?: boolean;
   hostName?: string;
+  count?: number;
 }
 
 export interface PurgeTask {
@@ -24,9 +25,33 @@ interface HubNotifyPayload {
   deviceId?: string;
   event: HubEvent;
   schedulePurge?: PurgeTask;
+  disconnectSenders?: boolean;
 }
 
 export class PrintHub extends DurableObject<Env> {
+  private countSenderDevices(exclude?: WebSocket): number {
+    const uniqueDevices = new Set<string>();
+    let anonymousSockets = 0;
+    for (const socket of this.ctx.getWebSockets("role:sender")) {
+      if (socket === exclude) continue;
+      const tags = this.ctx.getTags(socket);
+      const deviceTag = tags.find((tag) => tag.startsWith("device:"));
+      if (deviceTag) {
+        uniqueDevices.add(deviceTag);
+      } else {
+        anonymousSockets += 1;
+      }
+    }
+    return uniqueDevices.size + anonymousSockets;
+  }
+
+  private pushSenderCount(exclude?: WebSocket): void {
+    this.broadcast("printer", undefined, {
+      type: "senders:count",
+      count: this.countSenderDevices(exclude),
+    });
+  }
+
   private broadcast(target: HubNotifyPayload["target"], deviceId: string | undefined, event: HubEvent): void {
     const serialized = JSON.stringify(event);
     let sockets: WebSocket[];
@@ -60,12 +85,34 @@ export class PrintHub extends DurableObject<Env> {
       const client = pair[0];
       const server = pair[1];
       this.ctx.acceptWebSocket(server, tags);
+      if (role === "printer") {
+        try {
+          server.send(JSON.stringify({ type: "senders:count", count: this.countSenderDevices() } satisfies HubEvent));
+        } catch {
+          // Ignore send failure on newly opened socket.
+        }
+      } else {
+        this.pushSenderCount();
+      }
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (request.method === "GET" && url.pathname === "/senders-count") {
+      return new Response(JSON.stringify({ count: this.countSenderDevices() }), {
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
     if (request.method === "POST" && url.pathname === "/notify") {
       const payload = (await request.json()) as HubNotifyPayload;
       this.broadcast(payload.target, payload.deviceId, payload.event);
+
+      if (payload.disconnectSenders) {
+        for (const socket of this.ctx.getWebSockets("role:sender")) {
+          try { socket.close(1000, "Host code rotated"); } catch { /* Ignore closed socket. */ }
+        }
+        this.broadcast("printer", undefined, { type: "senders:count", count: 0 });
+      }
 
       if (payload.schedulePurge) {
         const task = payload.schedulePurge;
@@ -143,6 +190,20 @@ export class PrintHub extends DurableObject<Env> {
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
     if (message === "ping") {
       try { ws.send("pong"); } catch { /* Ignore closed socket. */ }
+    }
+  }
+
+  override webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    try { ws.close(code, reason); } catch { /* Ignore already closed socket. */ }
+    if (this.ctx.getTags(ws).includes("role:sender")) {
+      this.pushSenderCount(ws);
+    }
+  }
+
+  override webSocketError(ws: WebSocket): void {
+    try { ws.close(1011, "Socket error"); } catch { /* Ignore already closed socket. */ }
+    if (this.ctx.getTags(ws).includes("role:sender")) {
+      this.pushSenderCount(ws);
     }
   }
 }

@@ -126,7 +126,12 @@ export async function authenticatePrinter(request: Request, env: Env, now = Math
   return (await authenticatePrinterHost(request, env, now))?.tokenHash ?? null;
 }
 
-export async function rotateHostCode(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
+export async function rotateHostCode(
+  request: Request,
+  env: Env,
+  now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
+): Promise<Response> {
   const auth = await authenticatePrinterHost(request, env, now);
   if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -135,7 +140,14 @@ export async function rotateHostCode(request: Request, env: Env, now = Math.floo
       const updated = await env.DB.prepare(
         "UPDATE printer_hosts SET code = ? WHERE id = ? AND token_hash = ? RETURNING code",
       ).bind(code, auth.hostId, auth.tokenHash).first<{ code: string }>();
-      if (updated) return jsonResponse({ code: updated.code });
+      if (updated) {
+        notifyHub(env, auth.hostId, {
+          target: "senders",
+          event: { type: "host:status", active: false, hostName: auth.holderHost },
+          disconnectSenders: true,
+        }, ctx);
+        return jsonResponse({ code: updated.code });
+      }
     } catch {
       // Retry on code collision.
     }
@@ -215,6 +227,19 @@ export async function claimNextJob(
   return jsonResponse({ job: result.kind === "ok" ? publicJob(result.job) : null });
 }
 
+async function getConnectedSenderCount(env: Env, hostId: string): Promise<number> {
+  if (!env.PRINT_HUB) return 0;
+  try {
+    const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(hostId));
+    const response = await stub.fetch("https://hub.internal/senders-count");
+    if (!response.ok) return 0;
+    const body = (await response.json()) as { count?: number };
+    return typeof body.count === "number" && Number.isFinite(body.count) ? Math.max(0, body.count) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx?: ExecutionContext) {
   const expired = await env.DB.prepare(
     "SELECT * FROM print_jobs WHERE host_id = ? AND expires_at <= ? LIMIT 50",
@@ -224,17 +249,20 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx
   }
   const vietnamOffsetSeconds = 7 * 60 * 60;
   const dayStart = Math.floor((now + vietnamOffsetSeconds) / 86_400) * 86_400 - vietnamOffsetSeconds;
-  const counts = await env.DB.prepare(
-    `SELECT
-      SUM(CASE WHEN status = 'QUEUED' THEN 1 ELSE 0 END) AS queued,
-      SUM(CASE WHEN status IN ('FAILED', 'UNCERTAIN') THEN 1 ELSE 0 END) AS attention,
-      SUM(CASE WHEN status = 'COMPLETED' AND completed_at >= ? THEN 1 ELSE 0 END) AS "completedToday"
-     FROM print_jobs
-     WHERE host_id = ? AND expires_at > ?`,
-  ).bind(dayStart, auth.hostId, now).first<{ queued: number | null; attention: number | null; completedToday: number | null }>();
-  const rows = await env.DB.prepare(
-    "SELECT * FROM print_jobs WHERE host_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 50",
-  ).bind(auth.hostId, now).all<JobRow>();
+  const [counts, rows, connectedSenders] = await Promise.all([
+    env.DB.prepare(
+      `SELECT
+        SUM(CASE WHEN status = 'QUEUED' THEN 1 ELSE 0 END) AS queued,
+        SUM(CASE WHEN status IN ('FAILED', 'UNCERTAIN') THEN 1 ELSE 0 END) AS attention,
+        SUM(CASE WHEN status = 'COMPLETED' AND completed_at >= ? THEN 1 ELSE 0 END) AS "completedToday"
+       FROM print_jobs
+       WHERE host_id = ? AND expires_at > ?`,
+    ).bind(dayStart, auth.hostId, now).first<{ queued: number | null; attention: number | null; completedToday: number | null }>(),
+    env.DB.prepare(
+      "SELECT * FROM print_jobs WHERE host_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 50",
+    ).bind(auth.hostId, now).all<JobRow>(),
+    getConnectedSenderCount(env, auth.hostId),
+  ]);
   return {
     code: auth.code,
     hostName: auth.holderHost,
@@ -242,6 +270,7 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx
     queued: counts?.queued ?? 0,
     attention: counts?.attention ?? 0,
     completedToday: counts?.completedToday ?? 0,
+    connectedSenders,
     jobs: rows.results.map(publicJob),
   };
 }

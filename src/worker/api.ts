@@ -91,7 +91,7 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
     return releasePrinter(request, env, undefined, ctx);
   }
   if (url.pathname === "/api/printer/rotate-code" && request.method === "POST") {
-    return rotateHostCode(request, env);
+    return rotateHostCode(request, env, undefined, ctx);
   }
   if (url.pathname === "/api/printer/heartbeat" && request.method === "POST") {
     return heartbeatPrinter(request, env);

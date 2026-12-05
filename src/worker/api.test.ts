@@ -628,6 +628,7 @@ describe("API trust boundaries", () => {
     expect(syncRes.status).toBe(200);
     const syncData = await syncRes.json();
     expect(syncData.data.jobs.map((j: { id: string }) => j.id)).toEqual([activeId]);
+    expect(typeof syncData.data.connectedSenders).toBe("number");
 
     const expired2InDbAfterPrinter = await env.DB.prepare("SELECT id FROM print_jobs WHERE id = ?").bind(expired2Id).first();
     expect(expired2InDbAfterPrinter).toBeNull();
