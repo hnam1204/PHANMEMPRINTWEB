@@ -1,21 +1,53 @@
 import { DurableObject } from "cloudflare:workers";
+import { getFileStorage } from "./file-storage";
+import { connectPostgres } from "./postgres";
 import type { Env } from "./types";
 
 export interface HubEvent {
-  type: "job:queued" | "job:updated" | "host:status";
+  type: "job:queued" | "job:updated" | "job:purged" | "host:status";
   jobId?: string;
   status?: string;
   active?: boolean;
   hostName?: string;
 }
 
+export interface PurgeTask {
+  jobId: string;
+  expiresAt: number;
+  fileKey: string;
+  senderSessionId: string;
+  hostId: string;
+}
+
 interface HubNotifyPayload {
   target: "printer" | "device" | "senders" | "all";
   deviceId?: string;
   event: HubEvent;
+  schedulePurge?: PurgeTask;
 }
 
-export class PrintHub extends DurableObject {
+export class PrintHub extends DurableObject<Env> {
+  private broadcast(target: HubNotifyPayload["target"], deviceId: string | undefined, event: HubEvent): void {
+    const serialized = JSON.stringify(event);
+    let sockets: WebSocket[];
+    if (target === "printer") {
+      sockets = this.ctx.getWebSockets("role:printer");
+    } else if (target === "senders") {
+      sockets = this.ctx.getWebSockets("role:sender");
+    } else if (target === "device" && deviceId) {
+      sockets = this.ctx.getWebSockets(`device:${deviceId}`);
+    } else {
+      sockets = this.ctx.getWebSockets();
+    }
+    for (const socket of sockets) {
+      try {
+        socket.send(serialized);
+      } catch {
+        try { socket.close(1011, "Send failed"); } catch { /* Ignore closed socket. */ }
+      }
+    }
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
@@ -33,28 +65,79 @@ export class PrintHub extends DurableObject {
 
     if (request.method === "POST" && url.pathname === "/notify") {
       const payload = (await request.json()) as HubNotifyPayload;
-      const serialized = JSON.stringify(payload.event);
-      let sockets: WebSocket[];
-      if (payload.target === "printer") {
-        sockets = this.ctx.getWebSockets("role:printer");
-      } else if (payload.target === "senders") {
-        sockets = this.ctx.getWebSockets("role:sender");
-      } else if (payload.target === "device" && payload.deviceId) {
-        sockets = this.ctx.getWebSockets(`device:${payload.deviceId}`);
-      } else {
-        sockets = this.ctx.getWebSockets();
-      }
-      for (const socket of sockets) {
-        try {
-          socket.send(serialized);
-        } catch {
-          try { socket.close(1011, "Send failed"); } catch { /* Ignore closed socket. */ }
+      this.broadcast(payload.target, payload.deviceId, payload.event);
+
+      if (payload.schedulePurge) {
+        const task = payload.schedulePurge;
+        await this.ctx.storage.put(`purge:${task.jobId}`, task);
+        const alarmAt = task.expiresAt * 1000;
+        const currentAlarm = await this.ctx.storage.getAlarm();
+        if (!currentAlarm || alarmAt < currentAlarm) {
+          await this.ctx.storage.setAlarm(alarmAt);
         }
       }
       return new Response("ok");
     }
 
     return new Response("Not found", { status: 404 });
+  }
+
+  override async alarm(): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    const entries = await this.ctx.storage.list<PurgeTask>({ prefix: "purge:" });
+    if (entries.size === 0) return;
+
+    const due: [string, PurgeTask][] = [];
+    let nextExpiresAt: number | null = null;
+    for (const [key, task] of entries) {
+      if (task.expiresAt <= now) {
+        due.push([key, task]);
+      } else if (nextExpiresAt === null || task.expiresAt < nextExpiresAt) {
+        nextExpiresAt = task.expiresAt;
+      }
+    }
+
+    if (due.length > 0) {
+      let db: D1Database | undefined;
+      let pgDb: Awaited<ReturnType<typeof connectPostgres>> | undefined;
+      if (this.env.ENVIRONMENT === "development" && this.env.D1_TEST_MODE === "true") {
+        db = this.env.DB;
+      } else {
+        const connectionString = this.env.ENVIRONMENT === "development"
+          ? this.env.DATABASE_URL ?? this.env.HYPERDRIVE?.connectionString
+          : this.env.HYPERDRIVE?.connectionString;
+        if (connectionString) {
+          pgDb = await connectPostgres(connectionString).catch(() => undefined);
+          db = pgDb;
+        }
+      }
+
+      try {
+        const storage = (() => {
+          try { return getFileStorage(this.env); } catch { return null; }
+        })();
+
+        for (const [, task] of due) {
+          if (storage) {
+            await storage.delete(task.fileKey).catch(() => undefined);
+          }
+          if (db) {
+            await db.prepare("DELETE FROM print_jobs WHERE id = ?").bind(task.jobId).run().catch(() => undefined);
+          }
+          const event: HubEvent = { type: "job:purged", jobId: task.jobId };
+          this.broadcast("printer", undefined, event);
+          this.broadcast("device", task.senderSessionId, event);
+        }
+      } finally {
+        if (pgDb) await pgDb.close().catch(() => undefined);
+      }
+
+      await this.ctx.storage.delete(due.map(([key]) => key));
+    }
+
+    if (nextExpiresAt !== null) {
+      await this.ctx.storage.setAlarm(nextExpiresAt * 1000);
+    }
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {

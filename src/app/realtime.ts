@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 export interface HubSocketEvent {
-  type: "job:queued" | "job:updated" | "host:status";
+  type: "job:queued" | "job:updated" | "job:purged" | "host:status";
   jobId?: string;
   status?: string;
   active?: boolean;

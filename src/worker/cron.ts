@@ -1,5 +1,5 @@
 import { transitionJob } from "./state";
-import { deleteJobFile } from "./jobs";
+import { purgeExpiredJob } from "./jobs";
 import { getFileStorage } from "./file-storage";
 import {
   MAX_CLAIM_ATTEMPTS,
@@ -32,12 +32,17 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
 
   const expiredRows = await env.DB.prepare(
     `SELECT * FROM print_jobs
-     WHERE expires_at <= ? AND status NOT IN ('COMPLETED', 'CANCELLED', 'EXPIRED')
+     WHERE expires_at <= ?
      ORDER BY expires_at LIMIT ?`,
   ).bind(now, CLEANUP_BATCH_SIZE).all<JobRow>();
   for (const job of expiredRows.results) {
-    const result = await transitionJob(env, { kind: "move", jobId: job.id, to: "EXPIRED", now });
-    if (result.kind === "ok") summary.expiredJobs += 1;
+    try {
+      await purgeExpiredJob(env, job, now);
+      summary.expiredJobs += 1;
+      if (job.file_deleted_at === null) summary.deletedFiles += 1;
+    } catch {
+      summary.fileDeleteFailures += 1;
+    }
   }
 
   const staleClaims = await env.DB.prepare(
@@ -85,7 +90,10 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
   ).bind(now, CLEANUP_BATCH_SIZE).all<JobRow>();
   for (const job of filesToDelete.results) {
     try {
-      await deleteJobFile(env, job, now);
+      await getFileStorage(env).delete(job.file_key);
+      await env.DB.prepare(
+        "UPDATE print_jobs SET file_deleted_at = COALESCE(file_deleted_at, ?) WHERE id = ?",
+      ).bind(now, job.id).run();
       summary.deletedFiles += 1;
     } catch {
       summary.fileDeleteFailures += 1;

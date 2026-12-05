@@ -579,4 +579,39 @@ describe("API trust boundaries", () => {
     const afterCancel = await callApi(`/api/jobs/${jobId}/file`, { headers: { Cookie: sender } });
     expect(afterCancel.status).toBe(410);
   });
+
+  it("purges expired jobs from GET /api/jobs and POST /api/printer/sync immediately", async () => {
+    const sender = await senderSession();
+    const printer = await printerSession();
+    const activeId = await createJob(sender, printer.code);
+    const expiredId = await createJob(sender, printer.code);
+    await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?")
+      .bind(Math.floor(Date.now() / 1000) - 1, expiredId)
+      .run();
+
+    const senderListRes = await callApi("/api/jobs", { headers: { Cookie: sender } });
+    expect(senderListRes.status).toBe(200);
+    const senderList = await senderListRes.json();
+    expect(senderList.data.jobs.map((j: { id: string }) => j.id)).toEqual([activeId]);
+
+    const expiredInDbAfterSender = await env.DB.prepare("SELECT id FROM print_jobs WHERE id = ?").bind(expiredId).first();
+    expect(expiredInDbAfterSender).toBeNull();
+
+    const expired2Id = await createJob(sender, printer.code);
+    await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?")
+      .bind(Math.floor(Date.now() / 1000) - 1, expired2Id)
+      .run();
+
+    const syncRes = await callApi("/api/printer/sync", {
+      method: "POST",
+      headers: { Cookie: printer.cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: printer.sessionId }),
+    });
+    expect(syncRes.status).toBe(200);
+    const syncData = await syncRes.json();
+    expect(syncData.data.jobs.map((j: { id: string }) => j.id)).toEqual([activeId]);
+
+    const expired2InDbAfterPrinter = await env.DB.prepare("SELECT id FROM print_jobs WHERE id = ?").bind(expired2Id).first();
+    expect(expired2InDbAfterPrinter).toBeNull();
+  });
 });

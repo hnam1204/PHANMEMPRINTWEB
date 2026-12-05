@@ -146,9 +146,51 @@ export function Printer({
     useCallback((event) => {
       if (event.type === "job:queued" || event.type === "job:updated") {
         void syncQueue();
+      } else if (event.type === "job:purged" && event.jobId) {
+        const purgedId = event.jobId;
+        if (printingJobRef.current?.id === purgedId) {
+          printingJobRef.current = null;
+        }
+        setCurrentJob((prev) => {
+          if (prev?.id === purgedId) {
+            setDocumentLoaded(false);
+            return null;
+          }
+          return prev;
+        });
+        setPreviewJob((prev) => (prev?.id === purgedId ? null : prev));
+        setOverview((prev) => {
+          if (!prev) return prev;
+          const jobs = prev.jobs.filter((job) => job.id !== purgedId);
+          return jobs.length === prev.jobs.length ? prev : { ...prev, jobs };
+        });
+        void syncQueue();
       }
     }, [syncQueue]),
   );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Math.floor(Date.now() / 1000);
+      if (printingJobRef.current && printingJobRef.current.expiresAt <= now) {
+        printingJobRef.current = null;
+      }
+      setCurrentJob((prev) => {
+        if (prev && prev.expiresAt <= now) {
+          setDocumentLoaded(false);
+          return null;
+        }
+        return prev;
+      });
+      setPreviewJob((prev) => (prev && prev.expiresAt <= now ? null : prev));
+      setOverview((prev) => {
+        if (!prev) return prev;
+        const jobs = prev.jobs.filter((job) => job.expiresAt > now);
+        return jobs.length === prev.jobs.length ? prev : { ...prev, jobs };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let active = true;

@@ -58,7 +58,7 @@ async function row(id: string): Promise<{ status: string; file_key: string; file
 }
 
 describe("scheduled TTL and lease cleanup", () => {
-  it("expires old jobs and removes their Neon Object Storage files", async () => {
+  it("purges expired jobs and removes their Neon Object Storage files", async () => {
     const sender = await createSender();
     const printer = await createPrinter();
     const id = await enqueue(sender, printer.code);
@@ -67,12 +67,11 @@ describe("scheduled TTL and lease cleanup", () => {
     await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?").bind(1, id).run();
 
     const summary = await runCleanup(env, 2);
-    const expired = await row(id);
+    const remaining = await env.DB.prepare("SELECT id FROM print_jobs WHERE id = ?").bind(id).first();
     expect(summary.expiredJobs).toBe(1);
     expect(summary.deletedFiles).toBe(1);
-    expect(expired.status).toBe("EXPIRED");
-    expect(expired.file_deleted_at).toBe(2);
-    expect(testFileStorage.has(expired.file_key)).toBe(false);
+    expect(remaining).toBeNull();
+    expect(testFileStorage.has(existing.file_key)).toBe(false);
   });
 
   it("removes expired storage objects even when metadata was never committed", async () => {

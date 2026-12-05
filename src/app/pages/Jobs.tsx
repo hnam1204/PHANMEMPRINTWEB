@@ -38,9 +38,25 @@ export function JobsPage({ mode, role }: { mode: "queue" | "history"; role: User
       if (event.type === "job:updated" && event.jobId && event.status) {
         setJobs((prev) => prev.map((job) => (job.id === event.jobId ? { ...job, status: event.status as JobStatus } : job)));
         void refresh();
+      } else if (event.type === "job:purged" && event.jobId) {
+        setJobs((prev) => prev.filter((job) => job.id !== event.jobId));
+        setPreviewJob((prev) => (prev && prev.id === event.jobId ? null : prev));
+        void refresh();
       }
     }, [refresh]),
   );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Math.floor(Date.now() / 1000);
+      setJobs((prev) => {
+        const next = prev.filter((job) => job.expiresAt > now);
+        return next.length === prev.length ? prev : next;
+      });
+      setPreviewJob((prev) => (prev && prev.expiresAt <= now ? null : prev));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     void refresh();

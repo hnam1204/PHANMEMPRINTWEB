@@ -391,14 +391,51 @@ export async function createJob(
   notifyHub(env, host.id, {
     target: "printer",
     event: { type: "job:queued", jobId: job.id },
+    schedulePurge: {
+      jobId: job.id,
+      expiresAt: job.expires_at,
+      fileKey: job.file_key,
+      senderSessionId: job.sender_session_id,
+      hostId: host.id,
+    },
   }, ctx);
   return jsonResponse({ job: publicJob(job) }, 201);
 }
 
-export async function listSenderJobs(env: Env, sender: DevicePrincipal): Promise<Response> {
+export async function purgeExpiredJob(
+  env: Env,
+  job: JobRow,
+  now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
+): Promise<void> {
+  await deleteJobFile(env, job, now).catch(() => undefined);
+  await env.DB.prepare("DELETE FROM print_jobs WHERE id = ?").bind(job.id).run();
+  notifyHub(env, job.host_id, {
+    target: "printer",
+    event: { type: "job:purged", jobId: job.id },
+  }, ctx);
+  notifyHub(env, job.host_id, {
+    target: "device",
+    deviceId: job.sender_session_id,
+    event: { type: "job:purged", jobId: job.id },
+  }, ctx);
+}
+
+export async function listSenderJobs(
+  env: Env,
+  sender: DevicePrincipal,
+  now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const expired = await env.DB.prepare(
+    "SELECT * FROM print_jobs WHERE sender_session_id = ? AND expires_at <= ? LIMIT 50",
+  ).bind(sender.id, now).all<JobRow>();
+  for (const job of expired.results) {
+    await purgeExpiredJob(env, job, now, ctx);
+  }
   const rows = await env.DB.prepare(
-    "SELECT * FROM print_jobs WHERE sender_session_id = ? ORDER BY created_at DESC LIMIT 100",
-  ).bind(sender.id).all<JobRow>();
+    "SELECT * FROM print_jobs WHERE sender_session_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 100",
+  ).bind(sender.id, now).all<JobRow>();
   return jsonResponse({ jobs: rows.results.map(publicJob) });
 }
 
@@ -407,6 +444,7 @@ export async function getSenderJob(
   sender: DevicePrincipal,
   id: string,
   now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   if (!JOB_ID_PATTERN.test(id)) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   const job = await env.DB.prepare(
@@ -414,10 +452,7 @@ export async function getSenderJob(
   ).bind(id, sender.id).first<JobRow>();
   if (!job) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   if (job.expires_at <= now) {
-    if (job.status !== "COMPLETED" && job.status !== "CANCELLED" && job.status !== "EXPIRED") {
-      await transitionJob(env, { kind: "move", jobId: id, to: "EXPIRED", now });
-    }
-    await deleteJobFile(env, job, now).catch(() => undefined);
+    await purgeExpiredJob(env, job, now, ctx);
     return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
   }
   return jsonResponse({ job: publicJob(job) });
@@ -428,6 +463,7 @@ export async function getSenderJobFile(
   sender: DevicePrincipal,
   id: string,
   now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   if (!JOB_ID_PATTERN.test(id)) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   const job = await env.DB.prepare(
@@ -435,10 +471,7 @@ export async function getSenderJobFile(
   ).bind(id, sender.id).first<JobRow>();
   if (!job) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   if (job.expires_at <= now) {
-    if (job.status !== "COMPLETED" && job.status !== "CANCELLED" && job.status !== "EXPIRED") {
-      await transitionJob(env, { kind: "move", jobId: id, to: "EXPIRED", now });
-    }
-    await deleteJobFile(env, job, now).catch(() => undefined);
+    await purgeExpiredJob(env, job, now, ctx);
     return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
   }
   if (job.file_deleted_at !== null || job.status === "COMPLETED" || job.status === "CANCELLED" || job.status === "EXPIRED") {

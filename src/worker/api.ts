@@ -94,7 +94,7 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
     return claimNextJob(request, env, undefined, ctx);
   }
   if (url.pathname === "/api/printer/queue" && request.method === "GET") {
-    return printerQueue(request, env);
+    return printerQueue(request, env, undefined, ctx);
   }
   if (url.pathname === "/api/printer/sync" && request.method === "POST") {
     return syncPrinter(request, env, undefined, ctx);
@@ -107,7 +107,7 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
   if (url.pathname === "/api/jobs" && request.method === "GET") {
     const device = await authenticateDevice(request, env);
     if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);
-    return listSenderJobs(env, device);
+    return listSenderJobs(env, device, undefined, ctx);
   }
 
   let match = /^\/api\/jobs\/([^/]+)(?:\/(cancel|file))?$/.exec(url.pathname);
@@ -116,13 +116,13 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
     const device = await authenticateDevice(request, env);
     if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);
     if (request.method === "POST" && match[2] === "cancel") return cancelSenderJob(env, device, id, undefined, ctx);
-    if (request.method === "GET" && match[2] === "file") return getSenderJobFile(env, device, id);
-    if (request.method === "GET" && !match[2]) return getSenderJob(env, device, id);
+    if (request.method === "GET" && match[2] === "file") return getSenderJobFile(env, device, id, undefined, ctx);
+    if (request.method === "GET" && !match[2]) return getSenderJob(env, device, id, undefined, ctx);
   }
 
   match = /^\/api\/printer\/jobs\/([^/]+)\/file$/.exec(url.pathname);
   if (match && request.method === "GET") {
-    return printerJobFile(request, env, decodeURIComponent(match[1]));
+    return printerJobFile(request, env, decodeURIComponent(match[1]), undefined, ctx);
   }
   match = /^\/api\/printer\/jobs\/([^/]+)\/status$/.exec(url.pathname);
   if (match && request.method === "POST") {

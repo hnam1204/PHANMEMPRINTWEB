@@ -3,7 +3,7 @@ import { notifyHub } from "./hub";
 import { cookieValue, hashToken, newId, newOpaqueToken, sessionCookie } from "./security";
 import { parseUserAgent } from "./ua";
 import { authenticateDevice, isSupportedPrinter } from "./devices";
-import { findJob, deleteJobFile, publicJob, buildJobFileResponse } from "./jobs";
+import { findJob, deleteJobFile, publicJob, buildJobFileResponse, purgeExpiredJob } from "./jobs";
 import { generatePairCode } from "./pair-codes";
 import { transitionJob } from "./state";
 import { PRINTER_LEASE_SECONDS, type Env, type JobRow, type PrinterHostRow } from "./types";
@@ -182,7 +182,13 @@ export async function claimNextJob(
   return jsonResponse({ job: result.kind === "ok" ? publicJob(result.job) : null });
 }
 
-async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number) {
+async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx?: ExecutionContext) {
+  const expired = await env.DB.prepare(
+    "SELECT * FROM print_jobs WHERE host_id = ? AND expires_at <= ? LIMIT 50",
+  ).bind(auth.hostId, now).all<JobRow>();
+  for (const job of expired.results) {
+    await purgeExpiredJob(env, job, now, ctx);
+  }
   const vietnamOffsetSeconds = 7 * 60 * 60;
   const dayStart = Math.floor((now + vietnamOffsetSeconds) / 86_400) * 86_400 - vietnamOffsetSeconds;
   const counts = await env.DB.prepare(
@@ -191,11 +197,11 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number) {
       SUM(CASE WHEN status IN ('FAILED', 'UNCERTAIN') THEN 1 ELSE 0 END) AS attention,
       SUM(CASE WHEN status = 'COMPLETED' AND completed_at >= ? THEN 1 ELSE 0 END) AS "completedToday"
      FROM print_jobs
-     WHERE host_id = ? AND (expires_at > ? OR status IN ('COMPLETED', 'CANCELLED', 'EXPIRED'))`,
+     WHERE host_id = ? AND expires_at > ?`,
   ).bind(dayStart, auth.hostId, now).first<{ queued: number | null; attention: number | null; completedToday: number | null }>();
   const rows = await env.DB.prepare(
-    "SELECT * FROM print_jobs WHERE host_id = ? ORDER BY created_at DESC LIMIT 50",
-  ).bind(auth.hostId).all<JobRow>();
+    "SELECT * FROM print_jobs WHERE host_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 50",
+  ).bind(auth.hostId, now).all<JobRow>();
   return {
     code: auth.code,
     hostName: auth.holderHost,
@@ -207,10 +213,10 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number) {
   };
 }
 
-export async function printerQueue(request: Request, env: Env, now = Math.floor(Date.now() / 1000)): Promise<Response> {
+export async function printerQueue(request: Request, env: Env, now = Math.floor(Date.now() / 1000), ctx?: ExecutionContext): Promise<Response> {
   const auth = await authenticatePrinterHost(request, env, now);
   if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
-  return jsonResponse(await loadPrinterOverview(env, auth, now));
+  return jsonResponse(await loadPrinterOverview(env, auth, now, ctx));
 }
 
 export async function syncPrinter(
@@ -224,8 +230,8 @@ export async function syncPrinter(
 
   let claimedJob: ReturnType<typeof publicJob> | null = null;
   const active = await env.DB.prepare(
-    "SELECT id FROM print_jobs WHERE host_id = ? AND status IN ('CLAIMED', 'PRINTING') LIMIT 1",
-  ).bind(auth.hostId).first<{ id: string }>();
+    "SELECT id FROM print_jobs WHERE host_id = ? AND status IN ('CLAIMED', 'PRINTING') AND expires_at > ? LIMIT 1",
+  ).bind(auth.hostId, now).first<{ id: string }>();
   if (!active) {
     const claimed = await transitionJob(env, { kind: "claim", now, printerTokenHash: auth.tokenHash, hostId: auth.hostId });
     if (claimed.kind === "ok") {
@@ -237,7 +243,7 @@ export async function syncPrinter(
       }, ctx);
     }
   }
-  const overview = await loadPrinterOverview(env, auth, now);
+  const overview = await loadPrinterOverview(env, auth, now, ctx);
   return jsonResponse({ ...overview, claimedJob });
 }
 
@@ -288,6 +294,7 @@ export async function printerJobFile(
   env: Env,
   id: string,
   now = Math.floor(Date.now() / 1000),
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const auth = await authenticatePrinterHost(request, env, now);
   if (!auth) {
@@ -296,10 +303,7 @@ export async function printerJobFile(
   const job = await findJob(env, id);
   if (!job || job.host_id !== auth.hostId) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   if (job.expires_at <= now) {
-    if (job.status !== "COMPLETED" && job.status !== "CANCELLED" && job.status !== "EXPIRED") {
-      await transitionJob(env, { kind: "move", jobId: id, to: "EXPIRED", now });
-    }
-    await deleteJobFile(env, job, now).catch(() => undefined);
+    await purgeExpiredJob(env, job, now, ctx);
     return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 20 phút.", 410);
   }
   if (job.status !== "CLAIMED" && job.status !== "PRINTING" && job.status !== "UNCERTAIN") {
