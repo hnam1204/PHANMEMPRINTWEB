@@ -67,7 +67,7 @@ export function Printer({
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [documentLoaded, setDocumentLoaded] = useState(false);
   const [autoPrint, setAutoPrint] = useState(() => readBoolPref("etp:auto_print", true));
-  const [autoAdvance, setAutoAdvance] = useState(() => readBoolPref("etp:auto_advance", false));
+  const [autoAdvance, setAutoAdvance] = useState(() => readBoolPref("etp:auto_advance", isStandaloneMode()));
   const [printerLabel, setPrinterLabel] = useState(() => readStringPref("etp:printer_name"));
   const [standalone] = useState(isStandaloneMode);
   const [busyConflict, setBusyConflict] = useState(false);
@@ -301,17 +301,32 @@ export function Printer({
       const frameWin = frameRef.current.contentWindow;
       if (autoAdvance) {
         let handled = false;
-        const onAfterPrint = () => {
+        let focusTimer: number | null = null;
+        let kioskFallbackTimer: number | null = null;
+        const finish = () => {
           if (handled) return;
           handled = true;
-          frameWin.removeEventListener("afterprint", onAfterPrint);
-          window.removeEventListener("afterprint", onAfterPrint);
+          if (focusTimer !== null) window.clearTimeout(focusTimer);
+          if (kioskFallbackTimer !== null) window.clearTimeout(kioskFallbackTimer);
+          frameWin.removeEventListener("afterprint", finish);
+          window.removeEventListener("afterprint", finish);
+          window.removeEventListener("focus", onWindowFocus);
           if (printingJobRef.current?.id === printingJob.id) {
             void completeAfterPrint(printingJob);
           }
         };
-        frameWin.addEventListener("afterprint", onAfterPrint);
-        window.addEventListener("afterprint", onAfterPrint);
+        const onWindowFocus = () => {
+          if (handled) return;
+          finish();
+        };
+        frameWin.addEventListener("afterprint", finish);
+        window.addEventListener("afterprint", finish);
+        focusTimer = window.setTimeout(() => {
+          if (!handled) window.addEventListener("focus", onWindowFocus);
+        }, 500);
+        if (standalone && printingJob.contentType === "application/pdf") {
+          kioskFallbackTimer = window.setTimeout(finish, 2500);
+        }
       }
 
       frameWin.focus();
@@ -321,7 +336,7 @@ export function Printer({
     } finally {
       setPending(false);
     }
-  }, [currentJob, documentLoaded, autoAdvance, completeAfterPrint]);
+  }, [currentJob, documentLoaded, autoAdvance, standalone, completeAfterPrint]);
 
   useEffect(() => {
     if (!autoPrint || pending || !currentJob || currentJob.status !== "CLAIMED" || !documentLoaded) return;
@@ -355,20 +370,25 @@ export function Printer({
       "setlocal",
       'set "PC_NAME=%COMPUTERNAME%"',
       `set "TARGET_URL=${baseUrl}&pc=%PC_NAME: =+%"`,
+      'set "PROFILE_DIR=%LocalAppData%\\NHN-Print-Kiosk"',
       'if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
-      '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing "--app=%TARGET_URL%"',
+      '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
+      "  exit /b",
+      ")",
+      'if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" (',
+      '  start "" "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
       "  exit /b",
       ")",
       'if exist "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" (',
-      '  start "" "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing "--app=%TARGET_URL%"',
+      '  start "" "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
       "  exit /b",
       ")",
       'if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" (',
-      '  start "" "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing "--app=%TARGET_URL%"',
+      '  start "" "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
       "  exit /b",
       ")",
       'if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" (',
-      '  start "" "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing "--app=%TARGET_URL%"',
+      '  start "" "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
       "  exit /b",
       ")",
       "echo Khong tim thay Chrome hoac Edge. Hay mo trinh duyet thu cong.",
@@ -585,7 +605,11 @@ export function Printer({
                   <button type="button" className="button button-danger" disabled={pending} onClick={() => void updateStatus("FAILED")}>Đánh dấu không in được</button>
                   <button type="button" className="button button-outline" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("COMPLETED")}>Xác nhận đã in xong</button>
                 </div>
-                <p className="form-footnote">Chỉ xác nhận hoàn thành sau khi đã kiểm tra giấy in thực tế.</p>
+                <p className="form-footnote">
+                  {standalone
+                    ? "Chế độ App/Kiosk: tự in thẳng qua máy in mặc định Windows và chuyển lệnh tiếp theo."
+                    : "Tab thường luôn hiện hộp thoại xác nhận In của trình duyệt. Để tự động in 100% không cần bấm tay, đặt Epson làm máy in mặc định Windows và mở bằng file epson-auto-print.bat."}
+                </p>
               </>
             ) : <p className="empty-state">Đang chờ máy con nhập mã {formattedCode} và gửi tài liệu.</p>}
           </section>
@@ -631,7 +655,7 @@ export function Printer({
               )}
             </section>
 
-            <details className="panel kiosk-card kiosk-details">
+            <details className="panel kiosk-card kiosk-details" open={!standalone}>
               <summary className="kiosk-summary">
                 <span>Máy in & chế độ in tự động ({standalone ? "App/Kiosk" : "Tab thường"})</span>
               </summary>
