@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS print_jobs (
   host_name TEXT NOT NULL,
   file_key TEXT NOT NULL UNIQUE,
   file_name TEXT NOT NULL,
-  content_type TEXT NOT NULL CHECK (content_type IN ('application/pdf', 'image/jpeg', 'image/png')),
+  content_type TEXT NOT NULL,
   size_bytes INTEGER NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 20971520),
   copies INTEGER NOT NULL CHECK (copies BETWEEN 1 AND 99),
   paper_size TEXT NOT NULL CHECK (paper_size IN ('A4', 'Letter')),

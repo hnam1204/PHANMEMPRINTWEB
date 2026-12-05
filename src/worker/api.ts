@@ -122,7 +122,9 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
     const device = await authenticateDevice(request, env);
     if (!device) return errorResponse("NO_DEVICE", "Không tìm thấy thiết bị.", 401);
     if (request.method === "POST" && match[2] === "cancel") return cancelSenderJob(env, device, id, undefined, ctx);
-    if (request.method === "GET" && match[2] === "file") return getSenderJobFile(env, device, id, undefined, ctx);
+    if (request.method === "GET" && match[2] === "file") {
+      return getSenderJobFile(env, device, id, undefined, ctx, url.searchParams.get("download") === "1");
+    }
     if (request.method === "GET" && !match[2]) return getSenderJob(env, device, id, undefined, ctx);
   }
 

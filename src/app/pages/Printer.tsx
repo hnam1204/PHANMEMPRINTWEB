@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isBrowserPrintable } from "../../shared/magic";
 import { subscribeSecondTick } from "../components/Countdown";
 import { DeviceNameBadge } from "../components/DeviceNameBadge";
 import { FileDrop } from "../components/FileDrop";
@@ -349,6 +350,7 @@ export function Printer({
 
   useEffect(() => {
     if (!autoPrint || pending || !currentJob || currentJob.status !== "CLAIMED" || !documentLoaded) return;
+    if (!isBrowserPrintable(currentJob.contentType)) return;
     if (autoPrintedJobId.current === currentJob.id) return;
     autoPrintedJobId.current = currentJob.id;
     void printCurrentDocument();
@@ -616,7 +618,7 @@ export function Printer({
           <div className="panel-heading">
             <div>
               <h2>In trực tiếp trên máy chủ</h2>
-              <p className="direct-print-sub">Chọn file PDF, JPG hoặc PNG trên máy này để đưa thẳng vào hàng đợi in.</p>
+              <p className="direct-print-sub">Chọn bất kỳ tệp nào trên máy này để đưa thẳng vào hàng đợi in.</p>
             </div>
             <button type="button" className="button button-small button-subtle" disabled={directSending} onClick={() => setDirectOpen(false)}>Đóng</button>
           </div>
@@ -704,31 +706,58 @@ export function Printer({
               </div>
             </div>
             {currentJob ? (
-              <>
-                <p className="current-print-meta">{formatPrintSummary(currentJob)} · gửi từ {currentJob.hostName}</p>
-                <div className={`document-frame-wrap${currentJob.colorMode === "MONO" ? " is-mono" : ""}`}>
-                  <iframe
-                    ref={frameRef}
-                    key={currentJob.id}
-                    className="document-frame"
-                    src={`/api/printer/jobs/${currentJob.id}/file?session_id=${printerSessionId}`}
-                    title={`Xem trước ${currentJob.fileName}`}
-                    onLoad={() => setDocumentLoaded(true)}
-                  />
-                  {!documentLoaded && <p className="frame-loading" role="status">Đang tải tài liệu…</p>}
-                </div>
-                <div className="print-actions">
-                  <button type="button" className="button button-primary" disabled={!documentLoaded || pending || currentJob.status !== "CLAIMED"} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
-                  <button type="button" className="button button-subtle" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("UNCERTAIN")}>Không chắc kết quả</button>
-                  <button type="button" className="button button-danger" disabled={pending} onClick={() => void updateStatus("FAILED")}>Đánh dấu không in được</button>
-                  <button type="button" className="button button-outline" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("COMPLETED")}>Xác nhận đã in xong</button>
-                </div>
-                <p className="form-footnote">
-                  {standalone
-                    ? "Chế độ App/Kiosk: tự in thẳng qua máy in mặc định Windows và chuyển lệnh tiếp theo."
-                    : "Tab thường luôn hiện hộp thoại xác nhận In của trình duyệt. Để tự động in 100% không cần bấm tay, đặt Epson làm máy in mặc định Windows và mở bằng file epson-auto-print.bat."}
-                </p>
-              </>
+              (() => {
+                const printable = isBrowserPrintable(currentJob.contentType);
+                const jobFileUrl = `/api/printer/jobs/${currentJob.id}/file?session_id=${printerSessionId}`;
+                const downloadUrl = `${jobFileUrl}&download=1`;
+                const ext = (currentJob.fileName.split(".").pop() ?? "FILE").toUpperCase().slice(0, 8);
+                return (
+                  <>
+                    <p className="current-print-meta">{formatPrintSummary(currentJob)} · gửi từ {currentJob.hostName}</p>
+                    <div className={`document-frame-wrap${currentJob.colorMode === "MONO" ? " is-mono" : ""}`}>
+                      {printable ? (
+                        <>
+                          <iframe
+                            ref={frameRef}
+                            key={currentJob.id}
+                            className="document-frame"
+                            src={jobFileUrl}
+                            title={`Xem trước ${currentJob.fileName}`}
+                            onLoad={() => setDocumentLoaded(true)}
+                          />
+                          {!documentLoaded && <p className="frame-loading" role="status">Đang tải tài liệu…</p>}
+                        </>
+                      ) : (
+                        <div className="file-sheet-preview">
+                          <span className="file-ext-pill">{ext}</span>
+                          <strong>{currentJob.fileName}</strong>
+                          <p>Tệp này cần tải về máy chủ để mở bằng phần mềm tương ứng (Word, Excel, …) rồi in.</p>
+                          <a className="button button-primary" href={downloadUrl} download={currentJob.fileName}>
+                            Tải tệp xuống để in
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                    <div className="print-actions">
+                      {printable ? (
+                        <button type="button" className="button button-primary" disabled={!documentLoaded || pending || currentJob.status !== "CLAIMED"} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
+                      ) : (
+                        <a className="button button-primary" href={downloadUrl} download={currentJob.fileName}>Tải tệp xuống</a>
+                      )}
+                      <button type="button" className="button button-subtle" disabled={pending || currentJob.status !== "PRINTING"} onClick={() => void updateStatus("UNCERTAIN")}>Không chắc kết quả</button>
+                      <button type="button" className="button button-danger" disabled={pending} onClick={() => void updateStatus("FAILED")}>Đánh dấu không in được</button>
+                      <button type="button" className="button button-outline" disabled={pending || (printable && currentJob.status !== "PRINTING")} onClick={() => void updateStatus("COMPLETED")}>Xác nhận đã in xong</button>
+                    </div>
+                    <p className="form-footnote">
+                      {!printable
+                        ? "Sau khi tải tệp về và in xong trên máy tính, bấm Xác nhận đã in xong để xóa tệp và chuyển lệnh kế tiếp."
+                        : standalone
+                          ? "Chế độ App/Kiosk: tự in thẳng qua máy in mặc định Windows và chuyển lệnh tiếp theo."
+                          : "Tab thường luôn hiện hộp thoại xác nhận In của trình duyệt. Để tự động in 100% không cần bấm tay, đặt Epson làm máy in mặc định Windows và mở bằng file epson-auto-print.bat."}
+                    </p>
+                  </>
+                );
+              })()
             ) : <p className="empty-state">Đang chờ máy con nhập mã {formattedCode} và gửi tài liệu.</p>}
           </section>
 

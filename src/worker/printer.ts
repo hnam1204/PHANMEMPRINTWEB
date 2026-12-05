@@ -371,5 +371,6 @@ export async function printerJobFile(
   if (job.status !== "CLAIMED" && job.status !== "PRINTING" && job.status !== "UNCERTAIN") {
     return errorResponse("JOB_CONFLICT", "Lệnh chưa được máy chủ nhận.", 409);
   }
-  return buildJobFileResponse(env, job);
+  const forceDownload = new URL(request.url).searchParams.get("download") === "1";
+  return buildJobFileResponse(env, job, forceDownload);
 }

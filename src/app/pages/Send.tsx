@@ -275,7 +275,7 @@ export function Send({
           {!file || !previewUrl ? (
             <div className="ctrlp-empty-preview">
               <FileDrop file={file} onFileChange={setFile} />
-              <p className="form-footnote">Chọn PDF, JPG hoặc PNG để xem trước khổ giấy, lề, bố cục và chế độ màu.</p>
+              <p className="form-footnote">Chọn bất kỳ tệp nào (PDF, Word, Excel, Ảnh, TXT, ZIP…) để xem trước và gửi in.</p>
             </div>
           ) : (
             <>
@@ -288,15 +288,21 @@ export function Send({
               </div>
               <div className="ctrlp-stage">
                 <div className={sheetClass}>
-                  {file.type === "application/pdf" ? (
+                  {file.type === "application/pdf" || file.type === "text/plain" || file.type === "text/csv" ? (
                     <iframe className="ctrlp-pdf-frame" src={`${previewUrl}#toolbar=0&navpanes=0`} title={`Xem trước ${file.name}`} />
-                  ) : (
+                  ) : file.type.startsWith("image/") && file.type !== "image/svg+xml" ? (
                     <div className="ctrlp-nup-grid">
                       {Array.from({ length: pagesPerSheet }, (_, index) => (
                         <div key={index} className="ctrlp-nup-cell">
                           <img className="ctrlp-img-preview" src={previewUrl} alt={`Xem trước ${file.name}`} />
                         </div>
                       ))}
+                    </div>
+                  ) : (
+                    <div className="file-sheet-preview">
+                      <span className="file-ext-pill">{(file.name.split(".").pop() ?? "FILE").toUpperCase().slice(0, 8)}</span>
+                      <strong>{file.name}</strong>
+                      <p>{formatBytes(file.size)} · Sẵn sàng gửi nguyên bản tới máy chủ để mở và in.</p>
                     </div>
                   )}
                 </div>

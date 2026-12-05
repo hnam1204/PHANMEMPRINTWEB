@@ -303,22 +303,46 @@ describe("API trust boundaries", () => {
     expect((await callApi("/api/settings/host", { method: "POST" })).status).toBe(404);
   });
 
-  it("rejects invalid file magic bytes", async () => {
+  it("accepts any non-empty file format (docx, txt, custom) while still rejecting empty files", async () => {
     const token = await senderSession();
     const host = await printerSession();
-    const form = new FormData();
-    form.set("file", new File(["not a PDF"], "document.pdf", { type: "application/pdf" }));
-    form.set("copies", "1");
-    form.set("paperSize", "A4");
-    form.set("orientation", "PORTRAIT");
-    form.set("colorMode", "MONO");
     const response = await callApi("/api/jobs", {
       method: "POST",
       headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({ hostCode: host.code, fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
+      body: JSON.stringify({
+        hostCode: host.code,
+        fileName: "hop-dong.docx",
+        fileBase64: btoa("PK\x03\x04word document"),
+        copies: "1",
+        paperSize: "A4",
+        orientation: "PORTRAIT",
+        colorMode: "MONO",
+      }),
     });
-    expect(response.status).toBe(415);
-    expect((await response.json()).error.code).toBe("UNSUPPORTED_FILE");
+    expect(response.status).toBe(201);
+    const created = (await response.json()).data.job;
+    expect(created.fileName).toBe("hop-dong.docx");
+    expect(created.contentType).toBe("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+
+    const fileRes = await callApi(`/api/jobs/${created.id}/file`, { headers: { Cookie: token } });
+    expect(fileRes.status).toBe(200);
+    expect(fileRes.headers.get("Content-Disposition")).toContain("attachment;");
+
+    const emptyRes = await callApi("/api/jobs", {
+      method: "POST",
+      headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({
+        hostCode: host.code,
+        fileName: "empty.txt",
+        fileBase64: "",
+        copies: "1",
+        paperSize: "A4",
+        orientation: "PORTRAIT",
+        colorMode: "MONO",
+      }),
+    });
+    expect(emptyRes.status).toBe(422);
+    expect((await emptyRes.json()).error.code).toBe("EMPTY_FILE");
   });
 
   it("atomically gives a queued job to only one concurrent claimant", async () => {

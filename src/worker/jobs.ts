@@ -1,4 +1,4 @@
-import { detectPrintFileType } from "../shared/magic";
+import { detectPrintFileType, isBrowserPrintable } from "../shared/magic";
 import type { JobStatus } from "../shared/domain";
 import { errorResponse, jsonResponse, securityHeaders } from "./http";
 import { notifyHub } from "./hub";
@@ -309,8 +309,8 @@ export async function createJob(
   if (!bytes) return errorResponse("INVALID_REQUEST", "Nội dung tệp không hợp lệ.", 422);
   if (!bytes.length) return errorResponse("EMPTY_FILE", "Tệp không có nội dung.", 422);
 
-  const fileType = detectPrintFileType(bytes.subarray(0, 16));
-  if (!fileType) return errorResponse("UNSUPPORTED_FILE", "Chỉ nhận tệp PDF, JPG hoặc PNG hợp lệ.", 415);
+  const fileType = detectPrintFileType(bytes.subarray(0, 16), form.fileName);
+  if (!fileType) return errorResponse("EMPTY_FILE", "Tệp không có nội dung.", 422);
 
   const hostCode = normalizePairCode(form.hostCode);
   if (!hostCode) {
@@ -464,6 +464,7 @@ export async function getSenderJobFile(
   id: string,
   now = Math.floor(Date.now() / 1000),
   ctx?: ExecutionContext,
+  forceDownload = false,
 ): Promise<Response> {
   if (!JOB_ID_PATTERN.test(id)) return errorResponse("NOT_FOUND", "Không tìm thấy lệnh in.", 404);
   const job = await env.DB.prepare(
@@ -477,10 +478,10 @@ export async function getSenderJobFile(
   if (job.file_deleted_at !== null || job.status === "COMPLETED" || job.status === "CANCELLED" || job.status === "EXPIRED") {
     return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
   }
-  return buildJobFileResponse(env, job);
+  return buildJobFileResponse(env, job, forceDownload);
 }
 
-export async function buildJobFileResponse(env: Env, job: JobRow): Promise<Response> {
+export async function buildJobFileResponse(env: Env, job: JobRow, forceDownload = false): Promise<Response> {
   let file: ReadableStream<Uint8Array> | null;
   try {
     file = await getFileStorage(env).get(job.file_key);
@@ -489,11 +490,12 @@ export async function buildJobFileResponse(env: Env, job: JobRow): Promise<Respo
   }
   if (!file) return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
 
+  const dispositionType = !forceDownload && isBrowserPrintable(job.content_type) ? "inline" : "attachment";
   const headers = new Headers({
     ...securityHeaders,
     "Content-Type": job.content_type,
     "Content-Length": String(job.size_bytes),
-    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(job.file_name)}`,
+    "Content-Disposition": `${dispositionType}; filename*=UTF-8''${encodeURIComponent(job.file_name)}`,
     "Cache-Control": "no-store, private, max-age=0",
     "X-Frame-Options": "SAMEORIGIN",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'",
