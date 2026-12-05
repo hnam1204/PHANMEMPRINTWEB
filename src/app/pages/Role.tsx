@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { printerAvailability, type Me } from "../device";
 import type { UserRole } from "../types";
 
@@ -30,13 +30,7 @@ function DeviceGlyph({ type }: { type: Me["device"]["deviceType"] }) {
 export function Role({ me, previous, onSelect }: { me: Me; previous: UserRole | null; onSelect: (role: UserRole) => void }) {
   const availability = printerAvailability(me);
   const validPrevious = previous === "sender" || (previous === "printer" && availability === "available");
-  const [automatic, setAutomatic] = useState(Boolean(validPrevious));
   const [role, setRole] = useState<UserRole | null>(validPrevious ? previous : null);
-  useEffect(() => {
-    if (!automatic || !role) return;
-    const timer = window.setTimeout(() => onSelect(role), 1000);
-    return () => window.clearTimeout(timer);
-  }, [automatic, role, onSelect]);
   return <main className="role-page">
     <header className="role-heading">
       <p className="eyebrow">Epson Temp Print</p>
@@ -50,14 +44,13 @@ export function Role({ me, previous, onSelect }: { me: Me; previous: UserRole | 
         <p>Thiết bị được nhận diện tự động theo trình duyệt</p>
       </div>
     </section>
-    {automatic && <p className="notice role-auto-notice" role="status"><span>Đang mở vai trò đã chọn…</span> <button className="button button-small button-subtle" onClick={() => { setAutomatic(false); setRole(null); }}>Đổi vai trò</button></p>}
     <div className="role-cards" role="radiogroup" aria-label="Vai trò thiết bị">
       <label className={`role-card radio-card${role === "sender" ? " is-selected" : ""}`}>
         <div className="role-card-top">
           <span className="role-icon role-icon-send" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M12 16V5m0 0-4.5 4.5M12 5l4.5 4.5M4 19h16" /></svg>
           </span>
-          <input type="radio" name="role" checked={role === "sender"} onChange={() => { setAutomatic(false); setRole("sender"); }} />
+          <input type="radio" name="role" checked={role === "sender"} onChange={() => setRole("sender")} />
         </div>
         <h2>Máy con</h2>
         <p>Nhập mã máy chủ, chọn tài liệu và gửi in.</p>
@@ -67,7 +60,7 @@ export function Role({ me, previous, onSelect }: { me: Me; previous: UserRole | 
           <span className="role-icon role-icon-printer" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M7 8V4h10v4M6 17H4.5A1.5 1.5 0 0 1 3 15.5v-5A1.5 1.5 0 0 1 4.5 9h15a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H18" /><rect x="7" y="13.5" width="10" height="6.5" rx="1" /></svg>
           </span>
-          <input type="radio" name="role" checked={role === "printer"} disabled={availability !== "available"} onChange={() => { setAutomatic(false); setRole("printer"); }} />
+          <input type="radio" name="role" checked={role === "printer"} disabled={availability !== "available"} onChange={() => setRole("printer")} />
         </div>
         <h2>Máy chủ (Máy in)</h2>
         <p>{availability === "available" ? "Kết nối máy in Epson, tự sinh mã để máy con nhập và gửi lệnh." : "Máy chủ cần mở trên trình duyệt máy tính."}</p>
