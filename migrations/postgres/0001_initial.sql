@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS print_jobs (
   completed_at INTEGER,
   device_id TEXT,
   host_id TEXT,
+  print_settings TEXT,
   UNIQUE (sender_session_id, idempotency_key)
 );
 

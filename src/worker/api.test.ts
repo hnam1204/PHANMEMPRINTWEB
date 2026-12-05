@@ -528,4 +528,37 @@ describe("API trust boundaries", () => {
     expect(syncData.claimedJob?.status).toBe("CLAIMED");
     expect(syncData.jobs.some((j) => j.id === jobId)).toBe(true);
   });
+
+  it("stores and returns extended Ctrl+P printSettings", async () => {
+    const sender = await senderSession();
+    const printer = await printerSession();
+    const res = await callApi("/api/jobs", {
+      method: "POST",
+      headers: { Cookie: sender, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({
+        hostCode: printer.code,
+        fileName: "ctrlp.pdf",
+        fileBase64: btoa("%PDF-1.7\nctrlp"),
+        copies: 2,
+        paperSize: "A3",
+        orientation: "LANDSCAPE",
+        colorMode: "COLOR",
+        printSettings: {
+          pageRange: "custom",
+          pageRangeText: "1-3, 5",
+          pagesPerSheet: 4,
+          margin: "minimum",
+          scaleMode: "fit-page",
+          duplex: "long-edge",
+        },
+      }),
+    });
+    expect(res.status).toBe(201);
+    const job = (await res.json()).data.job as { paperSize: string; printSettings: { pageRange: string; pageRangeText: string; pagesPerSheet: number; duplex: string } };
+    expect(job.paperSize).toBe("A3");
+    expect(job.printSettings.pageRange).toBe("custom");
+    expect(job.printSettings.pageRangeText).toBe("1-3, 5");
+    expect(job.printSettings.pagesPerSheet).toBe(4);
+    expect(job.printSettings.duplex).toBe("long-edge");
+  });
 });

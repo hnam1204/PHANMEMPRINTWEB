@@ -12,11 +12,24 @@ const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const JOB_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/;
 
+export interface PrintSettings {
+  paperSize: "A3" | "A4" | "A5" | "Letter" | "Legal";
+  pageRange: "all" | "odd" | "even" | "custom";
+  pageRangeText: string;
+  pagesPerSheet: 1 | 2 | 4 | 6 | 9;
+  margin: "default" | "none" | "minimum" | "custom";
+  marginMm: number;
+  scaleMode: "default" | "fit-printable" | "fit-page" | "custom";
+  scalePercent: number;
+  duplex: "one-sided" | "long-edge" | "short-edge";
+}
+
 interface PrintOptions {
   copies: number;
   paperSize: "A4" | "Letter";
   orientation: "PORTRAIT" | "LANDSCAPE";
   colorMode: "MONO" | "COLOR";
+  printSettings: PrintSettings;
 }
 
 export interface PublicJob {
@@ -29,6 +42,7 @@ export interface PublicJob {
   paperSize: string;
   orientation: string;
   colorMode: string;
+  printSettings: PrintSettings;
   status: JobStatus;
   attemptCount: number;
   createdAt: number;
@@ -37,7 +51,37 @@ export interface PublicJob {
   leaseExpiresAt: number | null;
 }
 
+const DEFAULT_PRINT_SETTINGS: PrintSettings = {
+  paperSize: "A4",
+  pageRange: "all",
+  pageRangeText: "",
+  pagesPerSheet: 1,
+  margin: "default",
+  marginMm: 10,
+  scaleMode: "default",
+  scalePercent: 100,
+  duplex: "one-sided",
+};
+
+function parseStoredPrintSettings(raw: string | null | undefined, fallbackPaperSize: string): PrintSettings {
+  const base: PrintSettings = {
+    ...DEFAULT_PRINT_SETTINGS,
+    paperSize: fallbackPaperSize === "Letter" ? "Letter" : "A4",
+  };
+  if (!raw) return base;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PrintSettings>;
+    return {
+      ...base,
+      ...(parsed && typeof parsed === "object" ? parsed : {}),
+    };
+  } catch {
+    return base;
+  }
+}
+
 export function publicJob(job: JobRow): PublicJob {
+  const printSettings = parseStoredPrintSettings(job.print_settings, job.paper_size);
   return {
     id: job.id,
     hostName: job.host_name,
@@ -45,9 +89,10 @@ export function publicJob(job: JobRow): PublicJob {
     contentType: job.content_type,
     sizeBytes: job.size_bytes,
     copies: job.copies,
-    paperSize: job.paper_size,
+    paperSize: printSettings.paperSize,
     orientation: job.orientation,
     colorMode: job.color_mode,
+    printSettings,
     status: job.status,
     attemptCount: job.attempt_count,
     createdAt: job.created_at,
@@ -67,16 +112,71 @@ function safeFileName(name: string, extension: string): string {
   return `${stem || "document"}.${extension}`;
 }
 
+const EXTENDED_PAPERS = new Set(["A3", "A4", "A5", "Letter", "Legal"]);
+const PAGE_RANGES = new Set(["all", "odd", "even", "custom"]);
+const PAGES_PER_SHEET = new Set([1, 2, 4, 6, 9]);
+const MARGINS = new Set(["default", "none", "minimum", "custom"]);
+const SCALE_MODES = new Set(["default", "fit-printable", "fit-page", "custom"]);
+const DUPLEX_MODES = new Set(["one-sided", "long-edge", "short-edge"]);
+
 function parseOptions(form: Record<string, unknown>): PrintOptions | null {
   const copies = Number(form.copies);
-  const paperSize = form.paperSize;
+  const rawPaperSize = form.paperSize;
   const orientation = form.orientation;
   const colorMode = form.colorMode;
   if (!Number.isInteger(copies) || copies < 1 || copies > 99) return null;
-  if (paperSize !== "A4" && paperSize !== "Letter") return null;
+  if (typeof rawPaperSize !== "string" || !EXTENDED_PAPERS.has(rawPaperSize)) return null;
   if (orientation !== "PORTRAIT" && orientation !== "LANDSCAPE") return null;
   if (colorMode !== "MONO" && colorMode !== "COLOR") return null;
-  return { copies, paperSize, orientation, colorMode };
+
+  const extra = (form.printSettings && typeof form.printSettings === "object" && !Array.isArray(form.printSettings)
+    ? form.printSettings
+    : {}) as Record<string, unknown>;
+  const pageRange = typeof extra.pageRange === "string" && PAGE_RANGES.has(extra.pageRange)
+    ? (extra.pageRange as PrintSettings["pageRange"])
+    : "all";
+  const pageRangeText = pageRange === "custom" && typeof extra.pageRangeText === "string"
+    ? extra.pageRangeText.replace(/[^\d,\s-]/g, "").trim().slice(0, 64)
+    : "";
+  if (pageRange === "custom" && !pageRangeText) return null;
+
+  const rawPps = extra.pagesPerSheet === undefined ? 1 : Number(extra.pagesPerSheet);
+  if (!PAGES_PER_SHEET.has(rawPps)) return null;
+
+  const margin = typeof extra.margin === "string" && MARGINS.has(extra.margin)
+    ? (extra.margin as PrintSettings["margin"])
+    : "default";
+  const rawMarginMm = extra.marginMm === undefined ? 10 : Number(extra.marginMm);
+  if (!Number.isFinite(rawMarginMm) || rawMarginMm < 0 || rawMarginMm > 50) return null;
+
+  const scaleMode = typeof extra.scaleMode === "string" && SCALE_MODES.has(extra.scaleMode)
+    ? (extra.scaleMode as PrintSettings["scaleMode"])
+    : "default";
+  const rawScalePercent = extra.scalePercent === undefined ? 100 : Number(extra.scalePercent);
+  if (!Number.isInteger(rawScalePercent) || rawScalePercent < 25 || rawScalePercent > 200) return null;
+
+  const duplex = typeof extra.duplex === "string" && DUPLEX_MODES.has(extra.duplex)
+    ? (extra.duplex as PrintSettings["duplex"])
+    : "one-sided";
+
+  const legacyPaperSize: "A4" | "Letter" = rawPaperSize === "Letter" || rawPaperSize === "Legal" ? "Letter" : "A4";
+  return {
+    copies,
+    paperSize: legacyPaperSize,
+    orientation,
+    colorMode,
+    printSettings: {
+      paperSize: rawPaperSize as PrintSettings["paperSize"],
+      pageRange,
+      pageRangeText,
+      pagesPerSheet: rawPps as PrintSettings["pagesPerSheet"],
+      margin,
+      marginMm: Math.round(rawMarginMm),
+      scaleMode,
+      scalePercent: rawScalePercent,
+      duplex,
+    },
+  };
 }
 
 const BASE64_TABLE = (() => {
@@ -259,13 +359,13 @@ export async function createJob(
       `INSERT INTO print_jobs (
         id, sender_session_id, idempotency_key, payload_hash, host_name, file_key, file_name,
         content_type, size_bytes, copies, paper_size, orientation, color_mode, status,
-        created_at, expires_at, device_id, host_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?)
+        created_at, expires_at, device_id, host_id, print_settings
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?, ?)
       RETURNING *`,
     ).bind(
       id, sender.id, idempotencyKey, payloadHash, sender.label, fileKey, fileName,
       fileType.contentType, bytes.length, options.copies, options.paperSize, options.orientation,
-      options.colorMode, now, expiresAt, sender.id, host.id,
+      options.colorMode, now, expiresAt, sender.id, host.id, JSON.stringify(options.printSettings),
     ).first<JobRow>();
   } catch {
     await fileStorage.delete(fileKey).catch(() => {

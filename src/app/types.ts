@@ -11,6 +11,18 @@ export type JobStatus =
   | "CANCELLED"
   | "EXPIRED";
 
+export interface PrintSettings {
+  paperSize: "A3" | "A4" | "A5" | "Letter" | "Legal";
+  pageRange: "all" | "odd" | "even" | "custom";
+  pageRangeText: string;
+  pagesPerSheet: 1 | 2 | 4 | 6 | 9;
+  margin: "default" | "none" | "minimum" | "custom";
+  marginMm: number;
+  scaleMode: "default" | "fit-printable" | "fit-page" | "custom";
+  scalePercent: number;
+  duplex: "one-sided" | "long-edge" | "short-edge";
+}
+
 export interface Job {
   id: string;
   hostName: string;
@@ -21,12 +33,38 @@ export interface Job {
   paperSize: string;
   orientation: string;
   colorMode: string;
+  printSettings?: PrintSettings;
   status: JobStatus;
   attemptCount: number;
   createdAt: number;
   expiresAt: number;
   claimedAt: number | null;
   leaseExpiresAt: number | null;
+}
+
+export function formatPrintSummary(job: Pick<Job, "copies" | "paperSize" | "orientation" | "colorMode" | "printSettings">): string {
+  const parts = [
+    `${job.copies} bản`,
+    job.paperSize,
+    job.orientation === "PORTRAIT" ? "Khổ dọc" : "Khổ ngang",
+    job.colorMode === "MONO" ? "Đen trắng" : "Màu",
+  ];
+  const s = job.printSettings;
+  if (s) {
+    if (s.pageRange === "odd") parts.push("Trang lẻ");
+    else if (s.pageRange === "even") parts.push("Trang chẵn");
+    else if (s.pageRange === "custom" && s.pageRangeText) parts.push(`Trang ${s.pageRangeText}`);
+    if (s.pagesPerSheet > 1) parts.push(`${s.pagesPerSheet} trang/tờ`);
+    if (s.duplex === "long-edge") parts.push("2 mặt (cạnh dài)");
+    else if (s.duplex === "short-edge") parts.push("2 mặt (cạnh ngắn)");
+    if (s.margin === "none") parts.push("Không lề");
+    else if (s.margin === "minimum") parts.push("Lề tối thiểu");
+    else if (s.margin === "custom") parts.push(`Lề ${s.marginMm}mm`);
+    if (s.scaleMode === "fit-printable") parts.push("Vừa vùng in");
+    else if (s.scaleMode === "fit-page") parts.push("Vừa trang");
+    else if (s.scaleMode === "custom") parts.push(`Tỷ lệ ${s.scalePercent}%`);
+  }
+  return parts.join(" · ");
 }
 
 export interface ApiError extends Error {

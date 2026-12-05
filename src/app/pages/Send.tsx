@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { FileDrop } from "../components/FileDrop";
 import { JobRow } from "../components/JobRow";
 import { useHubSocket } from "../realtime";
-import { apiRequest, errorMessage, type Job, type JobStatus } from "../types";
+import { apiRequest, errorMessage, formatBytes, type Job, type JobStatus, type PrintSettings } from "../types";
 import { randomId } from "../device";
 
 async function fileToBase64(file: File): Promise<string> {
@@ -37,10 +37,22 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
   const [connectedHost, setConnectedHost] = useState<string | null>(null);
   const [printerReady, setPrinterReady] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
   const [copies, setCopies] = useState("1");
-  const [paperSize, setPaperSize] = useState("A4");
-  const [orientation, setOrientation] = useState("PORTRAIT");
-  const [colorMode, setColorMode] = useState("MONO");
+  const [paperSize, setPaperSize] = useState<PrintSettings["paperSize"]>("A4");
+  const [orientation, setOrientation] = useState<"PORTRAIT" | "LANDSCAPE">("PORTRAIT");
+  const [colorMode, setColorMode] = useState<"MONO" | "COLOR">("COLOR");
+  const [pageRange, setPageRange] = useState<PrintSettings["pageRange"]>("all");
+  const [pageRangeText, setPageRangeText] = useState("");
+  const [pagesPerSheet, setPagesPerSheet] = useState<PrintSettings["pagesPerSheet"]>(1);
+  const [margin, setMargin] = useState<PrintSettings["margin"]>("default");
+  const [marginMm, setMarginMm] = useState("10");
+  const [scaleMode, setScaleMode] = useState<PrintSettings["scaleMode"]>("default");
+  const [scalePercent, setScalePercent] = useState("100");
+  const [duplex, setDuplex] = useState<PrintSettings["duplex"]>("one-sided");
+  const [moreOpen, setMoreOpen] = useState(true);
+
   const [jobs, setJobs] = useState<Job[]>([]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
@@ -48,6 +60,16 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
   const attempt = useRef<{ file: File; options: string; key: string } | null>(null);
 
   const normalizedCode = normalizeHostInput(hostCode);
+
+  useEffect(() => {
+    if (!file) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
 
   const refresh = useCallback(async () => {
     try {
@@ -112,18 +134,42 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
       setError("Hãy chọn một tệp để gửi.");
       return;
     }
+    if (pageRange === "custom" && !pageRangeText.trim()) {
+      setError("Hãy nhập khoảng trang cần in (ví dụ: 1-3, 5).");
+      return;
+    }
     setPending(true);
     setError("");
     setMessage("");
     try {
       if (file.size > 20 * 1024 * 1024) throw new Error("Tệp vượt quá giới hạn 20 MB.");
       const base64 = await fileToBase64(file);
-      const options = JSON.stringify({ hostCode: normalizedCode, copies, paperSize, orientation, colorMode });
+      const printSettings: PrintSettings = {
+        paperSize,
+        pageRange,
+        pageRangeText: pageRange === "custom" ? pageRangeText.trim() : "",
+        pagesPerSheet,
+        margin,
+        marginMm: Math.min(50, Math.max(0, Number(marginMm) || 10)),
+        scaleMode,
+        scalePercent: Math.min(200, Math.max(25, Number(scalePercent) || 100)),
+        duplex,
+      };
+      const options = JSON.stringify({ hostCode: normalizedCode, copies, paperSize, orientation, colorMode, printSettings });
       if (attempt.current?.file !== file || attempt.current.options !== options) attempt.current = { file, options, key: randomId() };
       const created = await apiRequest<{ data: { job: Job } }>("/api/jobs", {
         method: "POST",
         headers: { "Idempotency-Key": attempt.current.key },
-        body: JSON.stringify({ hostCode: normalizedCode, fileName: file.name, fileBase64: base64, copies, paperSize, orientation, colorMode }),
+        body: JSON.stringify({
+          hostCode: normalizedCode,
+          fileName: file.name,
+          fileBase64: base64,
+          copies,
+          paperSize,
+          orientation,
+          colorMode,
+          printSettings,
+        }),
       });
       setFile(null);
       attempt.current = null;
@@ -145,6 +191,15 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
         ? `Máy chủ ${connectedHost} đang ngoại tuyến`
         : "Không tìm thấy mã máy chủ";
 
+  const sheetClass = [
+    "ctrlp-sheet",
+    orientation === "LANDSCAPE" ? "is-landscape" : "is-portrait",
+    colorMode === "MONO" ? "is-mono" : "",
+    `margin-${margin}`,
+    `pps-${pagesPerSheet}`,
+    scaleMode === "fit-page" || scaleMode === "fit-printable" ? "scale-fit" : "",
+  ].filter(Boolean).join(" ");
+
   return (
     <section className="page-content">
       <header className="page-header">
@@ -157,61 +212,200 @@ export function Send({ hostName, initialHostCode = "" }: { hostName: string; ini
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {message && <p className="notice notice-success" role="status">{message}</p>}
 
-      <div className="send-grid">
-        <form className="panel send-panel" onSubmit={(event) => void submit(event)}>
-          <div className="host-connect-box">
-            <div className="field-stack">
-              <label htmlFor="host-code">Mã máy chủ (6 ký tự từ màn hình Máy chủ)</label>
+      <div className="ctrlp-shell">
+        <section className="panel ctrlp-preview-panel" aria-label="Xem trước bản in">
+          {!file || !previewUrl ? (
+            <div className="ctrlp-empty-preview">
+              <FileDrop file={file} onFileChange={setFile} />
+              <p className="form-footnote">Chọn tài liệu để xem trước khổ giấy, bố cục, lề và chế độ màu như Ctrl+P.</p>
+            </div>
+          ) : (
+            <>
+              <div className="ctrlp-preview-bar">
+                <div className="ctrlp-preview-meta">
+                  <strong>{file.name}</strong>
+                  <span>{formatBytes(file.size)} · {paperSize} · {orientation === "PORTRAIT" ? "Khổ dọc" : "Khổ ngang"} · {colorMode === "MONO" ? "Đen trắng" : "Màu"}</span>
+                </div>
+                <button type="button" className="button button-small button-outline" onClick={() => setFile(null)}>Đổi tệp</button>
+              </div>
+              <div className="ctrlp-stage">
+                <div className={sheetClass}>
+                  {file.type === "application/pdf" ? (
+                    <iframe className="ctrlp-pdf-frame" src={`${previewUrl}#toolbar=0&navpanes=0`} title={`Xem trước ${file.name}`} />
+                  ) : (
+                    <div className="ctrlp-nup-grid">
+                      {Array.from({ length: pagesPerSheet }, (_, index) => (
+                        <div key={index} className="ctrlp-nup-cell">
+                          <img className="ctrlp-img-preview" src={previewUrl} alt={`Xem trước ${file.name}`} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </section>
+
+        <form className="panel ctrlp-sidebar" onSubmit={(event) => void submit(event)}>
+          <div className="panel-heading">
+            <h2>In</h2>
+            <span className="ctrlp-summary-tag">{copies} bản · {paperSize}</span>
+          </div>
+
+          <div className="ctrlp-row">
+            <label htmlFor="host-code">Máy in đích</label>
+            <input
+              id="host-code"
+              className="host-code-input"
+              type="text"
+              inputMode="text"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={7}
+              placeholder="Mã 6 ký tự"
+              value={hostCode}
+              onChange={(event) => onHostCodeChange(event.currentTarget.value)}
+              required
+            />
+          </div>
+
+          <div className="ctrlp-row">
+            <label htmlFor="page-range">Trang</label>
+            <select id="page-range" value={pageRange} onChange={(e) => setPageRange(e.currentTarget.value as PrintSettings["pageRange"])}>
+              <option value="all">Tất cả</option>
+              <option value="odd">Chỉ trang lẻ</option>
+              <option value="even">Chỉ trang chẵn</option>
+              <option value="custom">Tùy chỉnh</option>
+            </select>
+          </div>
+          {pageRange === "custom" && (
+            <div className="ctrlp-row">
+              <label htmlFor="page-range-text">Số trang</label>
               <input
-                id="host-code"
-                className="host-code-input"
+                id="page-range-text"
                 type="text"
-                inputMode="text"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={7}
-                placeholder="VD: A7K9Q2"
-                value={hostCode}
-                onChange={(event) => onHostCodeChange(event.currentTarget.value)}
+                placeholder="VD: 1-3, 5"
+                value={pageRangeText}
+                onChange={(e) => setPageRangeText(e.currentTarget.value)}
                 required
               />
             </div>
-          </div>
-
-          <FileDrop file={file} onFileChange={setFile} />
-          <div className="form-grid">
-            <div className="field-stack">
-              <label htmlFor="copies">Số bản</label>
-              <input id="copies" type="number" min="1" max="99" required value={copies} onChange={(event) => setCopies(event.currentTarget.value)} />
-            </div>
-            <div className="field-stack">
-              <label htmlFor="paper-size">Khổ giấy</label>
-              <select id="paper-size" value={paperSize} onChange={(event) => setPaperSize(event.currentTarget.value)}><option value="A4">A4</option><option value="Letter">Letter</option></select>
-            </div>
-            <div className="field-stack">
-              <label htmlFor="orientation">Hướng giấy</label>
-              <select id="orientation" value={orientation} onChange={(event) => setOrientation(event.currentTarget.value)}><option value="PORTRAIT">Dọc</option><option value="LANDSCAPE">Ngang</option></select>
-            </div>
-            <div className="field-stack">
-              <label htmlFor="color-mode">Chế độ màu</label>
-              <select id="color-mode" value={colorMode} onChange={(event) => setColorMode(event.currentTarget.value)}><option value="MONO">Đen trắng</option><option value="COLOR">Màu</option></select>
-            </div>
-          </div>
-          <button className="button button-primary submit-button" type="submit" disabled={pending || !file || !printerReady}>
-            {pending ? "Đang gửi…" : "Gửi in"}
-          </button>
-          <p className="form-footnote">Tệp được xóa tự động sau 20 phút · Máy gửi: {hostName}</p>
-        </form>
-
-        <section className="panel recent-panel" aria-labelledby="recent-heading">
-          <div className="panel-heading"><h2 id="recent-heading">Lệnh in gần đây</h2></div>
-          {recent.length === 0 ? (
-            <p className="empty-state">Chưa có lệnh in. Nhập mã máy chủ và chọn một tệp để bắt đầu.</p>
-          ) : (
-            <div className="job-list">{recent.map((job) => <JobRow key={job.id} job={job} />)}</div>
           )}
-        </section>
+
+          <div className="ctrlp-row">
+            <label htmlFor="orientation">Bố cục</label>
+            <select id="orientation" value={orientation} onChange={(e) => setOrientation(e.currentTarget.value as "PORTRAIT" | "LANDSCAPE")}>
+              <option value="PORTRAIT">Khổ dọc</option>
+              <option value="LANDSCAPE">Khổ ngang</option>
+            </select>
+          </div>
+
+          <div className="ctrlp-row">
+            <label htmlFor="copies">Số bản</label>
+            <input id="copies" type="number" min="1" max="99" required value={copies} onChange={(e) => setCopies(e.currentTarget.value)} />
+          </div>
+
+          <div className="ctrlp-row">
+            <label htmlFor="color-mode">Màu</label>
+            <select id="color-mode" value={colorMode} onChange={(e) => setColorMode(e.currentTarget.value as "MONO" | "COLOR")}>
+              <option value="COLOR">Màu</option>
+              <option value="MONO">Đen trắng</option>
+            </select>
+          </div>
+
+          <div className="ctrlp-row">
+            <label htmlFor="duplex">In hai mặt</label>
+            <select id="duplex" value={duplex} onChange={(e) => setDuplex(e.currentTarget.value as PrintSettings["duplex"])}>
+              <option value="one-sided">Một mặt</option>
+              <option value="long-edge">Lật trên cạnh dài</option>
+              <option value="short-edge">Lật trên cạnh ngắn</option>
+            </select>
+          </div>
+
+          <button type="button" className="ctrlp-more-toggle" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
+            <span>Chế độ cài đặt khác</span>
+            <span>{moreOpen ? "▲" : "▼"}</span>
+          </button>
+
+          {moreOpen && (
+            <div className="ctrlp-more-group">
+              <div className="ctrlp-row">
+                <label htmlFor="paper-size">Khổ giấy</label>
+                <select id="paper-size" value={paperSize} onChange={(e) => setPaperSize(e.currentTarget.value as PrintSettings["paperSize"])}>
+                  <option value="A4">A4</option>
+                  <option value="A3">A3</option>
+                  <option value="A5">A5</option>
+                  <option value="Letter">Letter</option>
+                  <option value="Legal">Legal</option>
+                </select>
+              </div>
+
+              <div className="ctrlp-row">
+                <label htmlFor="pages-per-sheet">Số trang / tờ</label>
+                <select id="pages-per-sheet" value={pagesPerSheet} onChange={(e) => setPagesPerSheet(Number(e.currentTarget.value) as PrintSettings["pagesPerSheet"])}>
+                  <option value={1}>1</option>
+                  <option value={2}>2</option>
+                  <option value={4}>4</option>
+                  <option value={6}>6</option>
+                  <option value={9}>9</option>
+                </select>
+              </div>
+
+              <div className="ctrlp-row">
+                <label htmlFor="margin-mode">Lề</label>
+                <select id="margin-mode" value={margin} onChange={(e) => setMargin(e.currentTarget.value as PrintSettings["margin"])}>
+                  <option value="default">Mặc định</option>
+                  <option value="none">Không có</option>
+                  <option value="minimum">Tối thiểu</option>
+                  <option value="custom">Tùy chỉnh</option>
+                </select>
+              </div>
+              {margin === "custom" && (
+                <div className="ctrlp-row">
+                  <label htmlFor="margin-mm">Cỡ lề (mm)</label>
+                  <input id="margin-mm" type="number" min="0" max="50" value={marginMm} onChange={(e) => setMarginMm(e.currentTarget.value)} />
+                </div>
+              )}
+
+              <div className="ctrlp-row">
+                <label htmlFor="scale-mode">Tỷ lệ</label>
+                <select id="scale-mode" value={scaleMode} onChange={(e) => setScaleMode(e.currentTarget.value as PrintSettings["scaleMode"])}>
+                  <option value="default">Mặc định</option>
+                  <option value="fit-printable">Vừa với vùng có thể in</option>
+                  <option value="fit-page">Vừa với trang</option>
+                  <option value="custom">Tùy chỉnh (%)</option>
+                </select>
+              </div>
+              {scaleMode === "custom" && (
+                <div className="ctrlp-row">
+                  <label htmlFor="scale-percent">Phần trăm (%)</label>
+                  <input id="scale-percent" type="number" min="25" max="200" value={scalePercent} onChange={(e) => setScalePercent(e.currentTarget.value)} />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="ctrlp-footer-actions">
+            <button className="button button-primary" type="submit" disabled={pending || !file || !printerReady}>
+              {pending ? "Đang gửi…" : "Gửi in"}
+            </button>
+            <button className="button button-outline" type="button" disabled={!file || pending} onClick={() => setFile(null)}>
+              Huỷ
+            </button>
+          </div>
+          <p className="form-footnote">Tệp tự xóa sau 20 phút · Máy gửi: {hostName}</p>
+        </form>
       </div>
+
+      <section className="panel recent-panel ctrlp-recent" aria-labelledby="recent-heading">
+        <div className="panel-heading"><h2 id="recent-heading">Lệnh in gần đây</h2></div>
+        {recent.length === 0 ? (
+          <p className="empty-state">Chưa có lệnh in. Nhập mã máy chủ và chọn một tệp để bắt đầu.</p>
+        ) : (
+          <div className="job-list">{recent.map((job) => <JobRow key={job.id} job={job} />)}</div>
+        )}
+      </section>
     </section>
   );
 }

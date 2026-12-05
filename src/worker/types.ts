@@ -44,6 +44,7 @@ export interface JobRow {
   completed_at: number | null;
   file_deleted_at: number | null;
   host_id?: string | null;
+  print_settings?: string | null;
 }
 
 export interface PrinterHostRow {

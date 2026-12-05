@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiRequest, errorMessage, formatTime, type Job } from "../types";
+import { apiRequest, errorMessage, formatPrintSummary, formatTime, type Job } from "../types";
 import { copyText, printerSessionId } from "../device";
 import { useHubSocket } from "../realtime";
 import { JobRow } from "../components/JobRow";
@@ -485,8 +485,8 @@ export function Printer({
             </div>
             {currentJob ? (
               <>
-                <p className="current-print-meta">{currentJob.copies} bản · {currentJob.paperSize} · {currentJob.orientation === "PORTRAIT" ? "Dọc" : "Ngang"} · {currentJob.colorMode === "MONO" ? "Đen trắng" : "Màu"} · gửi từ {currentJob.hostName}</p>
-                <div className="document-frame-wrap">
+                <p className="current-print-meta">{formatPrintSummary(currentJob)} · gửi từ {currentJob.hostName}</p>
+                <div className={`document-frame-wrap${currentJob.colorMode === "MONO" ? " is-mono" : ""}`}>
                   <iframe
                     ref={frameRef}
                     key={currentJob.id}
