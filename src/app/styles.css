@@ -1103,6 +1103,23 @@ a { color: inherit; text-decoration: none; }
   letter-spacing: 0.18em;
   text-transform: uppercase;
 }
+.sender-connect-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+.sender-code-input {
+  width: min(100%, 210px);
+  min-height: 46px;
+  padding: 0.55rem 0.9rem;
+  color: var(--brand-dark);
+  background: var(--surface);
+  border: 1.5px solid #93c5fd;
+  border-radius: 11px;
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+}
 .printer-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.85fr);

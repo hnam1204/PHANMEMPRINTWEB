@@ -270,6 +270,33 @@ export function Send({
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {message && <p className="notice notice-success" role="status">{message}</p>}
 
+      <section className="panel host-code-banner sender-connect-banner" aria-label="Mã kết nối máy chủ">
+        <div className="host-code-main">
+          <label htmlFor="host-code" className="eyebrow">Mã kết nối máy chủ</label>
+          <p>Nhập mã 6 ký tự đang hiển thị trên màn hình <strong>Máy chủ</strong> để kết nối tới máy in.</p>
+        </div>
+        <div className="sender-connect-controls">
+          <input
+            id="host-code"
+            className="host-code-input sender-code-input"
+            type="text"
+            inputMode="text"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={7}
+            placeholder="Mã 6 ký tự"
+            value={hostCode}
+            onChange={(event) => onHostCodeChange(event.currentTarget.value)}
+            required
+          />
+          {hostCode && (
+            <button type="button" className="button button-small button-subtle" onClick={() => onHostCodeChange("")}>
+              Đổi mã
+            </button>
+          )}
+        </div>
+      </section>
+
       <div className="ctrlp-shell">
         <section className="panel ctrlp-preview-panel" aria-label="Xem trước bản in">
           {!file || !previewUrl ? (
@@ -315,23 +342,6 @@ export function Send({
           <div className="panel-heading">
             <h2>Thiết lập in</h2>
             <span className="ctrlp-summary-tag">{copies} bản · {paperSize}</span>
-          </div>
-
-          <div className="ctrlp-row">
-            <label htmlFor="host-code">Máy in đích</label>
-            <input
-              id="host-code"
-              className="host-code-input"
-              type="text"
-              inputMode="text"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={7}
-              placeholder="Mã 6 ký tự"
-              value={hostCode}
-              onChange={(event) => onHostCodeChange(event.currentTarget.value)}
-              required
-            />
           </div>
 
           <div className="ctrlp-row">
