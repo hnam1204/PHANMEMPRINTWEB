@@ -76,18 +76,15 @@ async function senderSession(_hostName = "Client-01"): Promise<string> {
   expect(response.status).toBe(201);
   return response.headers.get("Set-Cookie")!.split(";")[0];
 }
-async function printerSession(_hostName = "Printer-01"): Promise<string> {
+async function printerSession(_hostName = "Printer-01"): Promise<{ cookie: string; code: string }> {
   const cookie = await senderSession();
-  const created = await callApi("/api/admin/pair-codes", { method: "POST", headers: { "X-Dev-Admin-Email": "admin@example.test" } });
-  const code = (await created.json()).data.code;
-  const paired = await callApi("/api/printer/pair", { method: "POST", headers: { Cookie: cookie }, body: JSON.stringify({ code }) });
-  expect(paired.status).toBe(200);
   const response = await callApi("/api/printer/register", { method: "POST", headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" }, body: JSON.stringify({ session_id: "a".repeat(32) }) });
   expect(response.status).toBe(201);
-  return cookie + "; " + response.headers.get("Set-Cookie")!.split(";")[0];
+  const { code } = (await response.json()).data as { code: string };
+  return { cookie: cookie + "; " + response.headers.get("Set-Cookie")!.split(";")[0], code };
 }
 
-async function createJob(token: string, idempotencyKey = crypto.randomUUID()): Promise<string> {
+async function createJob(token: string, hostCode: string, idempotencyKey = crypto.randomUUID()): Promise<string> {
   const form = new FormData();
   form.set("file", new File(["%PDF-1.7\nfixture"], "contract.pdf", { type: "application/pdf" }));
   form.set("copies", "1");
@@ -97,7 +94,7 @@ async function createJob(token: string, idempotencyKey = crypto.randomUUID()): P
   const response = await callApi("/api/jobs", {
     method: "POST",
     headers: { Cookie: token, "Idempotency-Key": idempotencyKey },
-    body: JSON.stringify({ fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
+    body: JSON.stringify({ hostCode, fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
   });
   const body = await response.json() as { data: { job: { id: string } } };
   expect(response.status).toBe(201);
@@ -308,6 +305,7 @@ describe("API trust boundaries", () => {
 
   it("rejects invalid file magic bytes", async () => {
     const token = await senderSession();
+    const host = await printerSession();
     const form = new FormData();
     form.set("file", new File(["not a PDF"], "document.pdf", { type: "application/pdf" }));
     form.set("copies", "1");
@@ -317,7 +315,7 @@ describe("API trust boundaries", () => {
     const response = await callApi("/api/jobs", {
       method: "POST",
       headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({ fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
+      body: JSON.stringify({ hostCode: host.code, fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
     });
     expect(response.status).toBe(415);
     expect((await response.json()).error.code).toBe("UNSUPPORTED_FILE");
@@ -326,8 +324,8 @@ describe("API trust boundaries", () => {
   it("atomically gives a queued job to only one concurrent claimant", async () => {
     const sender = await senderSession();
     const printer = await printerSession();
-    await createJob(sender);
-    const headers = { Cookie: printer };
+    await createJob(sender, printer.code);
+    const headers = { Cookie: printer.cookie };
     const [firstResponse, secondResponse] = await Promise.all([
       callApi("/api/printer/claim", { method: "POST", headers }),
       callApi("/api/printer/claim", { method: "POST", headers }),
@@ -342,14 +340,14 @@ describe("API trust boundaries", () => {
   it("streams the stored PDF only to the authenticated active printer", async () => {
     const sender = await senderSession();
     const printer = await printerSession();
-    const id = await createJob(sender);
+    const id = await createJob(sender, printer.code);
 
-    const claimed = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: printer } });
+    const claimed = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: printer.cookie } });
     expect(claimed.status).toBe(200);
     expect((await claimed.json()).data.job.id).toBe(id);
 
     const file = await callApi(`/api/printer/jobs/${id}/file?session_id=${"a".repeat(32)}`, {
-      headers: { Cookie: printer },
+      headers: { Cookie: printer.cookie },
     });
     expect(file.status).toBe(200);
     expect(file.headers.get("Content-Type")).toBe("application/pdf");
@@ -362,23 +360,23 @@ describe("API trust boundaries", () => {
   it("lets the active printer report failed or uncertain outcomes and resolve uncertainty", async () => {
     const sender = await senderSession();
     const printer = await printerSession();
-    const id = await createJob(sender);
+    const id = await createJob(sender, printer.code);
     const claimed = await callApi("/api/printer/claim", {
       method: "POST",
-      headers: { Cookie: printer },
+      headers: { Cookie: printer.cookie },
     });
     expect(claimed.status).toBe(200);
 
     const printing = await callApi(`/api/printer/jobs/${id}/status`, {
       method: "POST",
-      headers: { Cookie: printer, "Content-Type": "application/json" },
+      headers: { Cookie: printer.cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ status: "PRINTING" }),
     });
     expect(printing.status).toBe(200);
 
     const uncertain = await callApi(`/api/printer/jobs/${id}/status`, {
       method: "POST",
-      headers: { Cookie: printer, "Content-Type": "application/json" },
+      headers: { Cookie: printer.cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ status: "UNCERTAIN" }),
     });
     expect(uncertain.status).toBe(200);
@@ -386,7 +384,7 @@ describe("API trust boundaries", () => {
 
     const failed = await callApi(`/api/printer/jobs/${id}/status`, {
       method: "POST",
-      headers: { Cookie: printer, "Content-Type": "application/json" },
+      headers: { Cookie: printer.cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ status: "FAILED" }),
     });
     expect(failed.status).toBe(200);
@@ -396,29 +394,30 @@ describe("API trust boundaries", () => {
   it("counts completion day instead of creation day", async () => {
     const sender = await senderSession();
     const printer = await printerSession();
-    const id = await createJob(sender);
+    const id = await createJob(sender, printer.code);
     await env.DB.prepare("UPDATE print_jobs SET created_at = ? WHERE id = ?")
       .bind(Math.floor(Date.now() / 1000) - 2 * 86_400, id)
       .run();
-    await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: printer } });
+    await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: printer.cookie } });
     await callApi(`/api/printer/jobs/${id}/status`, {
       method: "POST",
-      headers: { Cookie: printer, "Content-Type": "application/json" },
+      headers: { Cookie: printer.cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ status: "PRINTING" }),
     });
     await callApi(`/api/printer/jobs/${id}/status`, {
       method: "POST",
-      headers: { Cookie: printer, "Content-Type": "application/json" },
+      headers: { Cookie: printer.cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ status: "COMPLETED" }),
     });
 
-    const response = await callApi("/api/printer/queue", { headers: { Cookie: printer } });
+    const response = await callApi("/api/printer/queue", { headers: { Cookie: printer.cookie } });
     expect((await response.json()).data.completedToday).toBe(1);
   });
 
   it("returns 410 after a job's server-side TTL expires", async () => {
     const sender = await senderSession();
-    const id = await createJob(sender);
+    const printer = await printerSession();
+    const id = await createJob(sender, printer.code);
     await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?")
       .bind(Math.floor(Date.now() / 1000) - 1, id)
       .run();
@@ -429,8 +428,8 @@ describe("API trust boundaries", () => {
     expect((await response.json()).error.code).toBe("JOB_EXPIRED");
   });
 
-  it("locks out another tab even when its device cookie and printer cookie match", async () => {
-    const cookie = await printerSession();
+  it("locks out another tab on the same host device even when cookies match", async () => {
+    const { cookie } = await printerSession();
     const response = await callApi("/api/printer/register", { method: "POST", headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36" }, body: JSON.stringify({ session_id: "b".repeat(32) }) });
     expect(response.status).toBe(409);
     expect((await response.json()).error.code).toBe("PRINTER_BUSY");
@@ -458,6 +457,7 @@ describe("API trust boundaries", () => {
 
   it("decodes valid whitespace/unpadded base64 and rejects malformed base64 payloads", async () => {
     const token = await senderSession();
+    const printer = await printerSession();
     const raw = "%PDF-1.7\na";
     const unpadded = btoa(raw).replace(/=+$/, "");
     const withWhitespace = `${unpadded.slice(0, 4)}\n ${unpadded.slice(4)}`;
@@ -465,6 +465,7 @@ describe("API trust boundaries", () => {
       method: "POST",
       headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
       body: JSON.stringify({
+        hostCode: printer.code,
         fileName: "whitespace.pdf",
         fileBase64: withWhitespace,
         copies: 1,
@@ -479,6 +480,7 @@ describe("API trust boundaries", () => {
       method: "POST",
       headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
       body: JSON.stringify({
+        hostCode: printer.code,
         fileName: "bad.pdf",
         fileBase64: "JVBERi0x$",
         copies: 1,
@@ -488,5 +490,28 @@ describe("API trust boundaries", () => {
       }),
     });
     expect(malformed.status).toBe(422);
+  });
+
+  it("isolates print queues across different host codes and supports code rotation", async () => {
+    const sender = await senderSession();
+    const hostA = await printerSession();
+    const hostB = await printerSession();
+    const jobA = await createJob(sender, hostA.code);
+
+    const claimB = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: hostB.cookie } });
+    expect((await claimB.json()).data.job).toBeNull();
+
+    const rotated = await callApi("/api/printer/rotate-code", { method: "POST", headers: { Cookie: hostA.cookie }, body: "{}" });
+    expect(rotated.status).toBe(200);
+    const nextCode = (await rotated.json()).data.code as string;
+    expect(nextCode).toMatch(/^[A-HJ-KM-NP-Z2-9]{6}$/);
+
+    const oldStatus = await callApi(`/api/status?code=${hostA.code}`);
+    expect((await oldStatus.json()).data.active).toBe(false);
+    const newStatus = await callApi(`/api/status?code=${nextCode}`);
+    expect((await newStatus.json()).data.active).toBe(true);
+
+    const claimA = await callApi("/api/printer/claim", { method: "POST", headers: { Cookie: hostA.cookie } });
+    expect((await claimA.json()).data.job.id).toBe(jobA);
   });
 });

@@ -5,7 +5,7 @@ export type TransitionResult =
   | { kind: "ok"; job: JobRow }
   | { kind: "empty" | "not_found" | "expired" | "conflict" };
 
-type ClaimRequest = { kind: "claim"; now: number; printerTokenHash: string };
+type ClaimRequest = { kind: "claim"; now: number; printerTokenHash: string; hostId: string };
 type MoveRequest = { kind: "move"; jobId: string; to: JobStatus; now: number; printerTokenHash?: string };
 
 /** Mọi lần đổi trạng thái đi qua đây; claim là một UPDATE ... RETURNING duy nhất để tránh hai máy nhận cùng lệnh. */
@@ -17,15 +17,15 @@ export async function transitionJob(env: Env, request: ClaimRequest | MoveReques
        SET status = 'CLAIMED', attempt_count = attempt_count + 1, claimed_at = ?, lease_expires_at = ?
        WHERE id = (
          SELECT id FROM print_jobs
-         WHERE status = 'QUEUED' AND expires_at > ? AND attempt_count < ?
+         WHERE host_id = ? AND status = 'QUEUED' AND expires_at > ? AND attempt_count < ?
          ORDER BY created_at, id LIMIT 1
        )
        AND EXISTS (
-         SELECT 1 FROM printer_lock JOIN devices ON devices.id = printer_lock.holder_device_id
-         WHERE singleton = 1 AND printer_lock.token_hash = ? AND lease_expires_at > ? AND devices.printer_paired = 1
+         SELECT 1 FROM printer_hosts
+         WHERE id = ? AND token_hash = ? AND lease_expires_at > ?
        )
        RETURNING *`,
-    ).bind(now, now + JOB_LEASE_SECONDS, now, MAX_CLAIM_ATTEMPTS, request.printerTokenHash, now).first<JobRow>();
+    ).bind(now, now + JOB_LEASE_SECONDS, request.hostId, now, MAX_CLAIM_ATTEMPTS, request.hostId, request.printerTokenHash, now).first<JobRow>();
     return job ? { kind: "ok", job } : { kind: "empty" };
   }
 
@@ -66,8 +66,10 @@ export async function transitionJob(env: Env, request: ClaimRequest | MoveReques
        AND (? <> 'QUEUED' OR (lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
        AND (? <> 'UNCERTAIN' OR ? = 1 OR (lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
        AND (? = 0 OR EXISTS (
-         SELECT 1 FROM printer_lock JOIN devices ON devices.id = printer_lock.holder_device_id
-         WHERE singleton = 1 AND printer_lock.token_hash = ? AND printer_lock.lease_expires_at > ? AND devices.printer_paired = 1
+         SELECT 1 FROM printer_hosts
+         WHERE printer_hosts.id = print_jobs.host_id
+           AND printer_hosts.token_hash = ?
+           AND printer_hosts.lease_expires_at > ?
        ))
      RETURNING *`,
   ).bind(

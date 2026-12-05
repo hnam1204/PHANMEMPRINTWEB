@@ -1,5 +1,6 @@
 import { errorResponse, jsonResponse } from "./http";
 import { requireAdmin } from "./access";
+import { normalizePairCode } from "./pair-codes";
 import {
   authenticatePrinter,
   claimNextJob,
@@ -7,13 +8,14 @@ import {
   printerJobFile,
   printerQueue,
   registerPrinter,
+  rotateHostCode,
   updatePrinterJobStatus,
 } from "./printer";
 import { cancelSenderJob, createJob, getSenderJob, listSenderJobs } from "./jobs";
 import { getCurrentDevice, initializeDevice } from "./devices";
 import { authenticateDevice } from "./devices";
 import { handlePairingApi } from "./pairing";
-import type { Env } from "./types";
+import type { Env, PrinterHostRow } from "./types";
 
 export async function handleApi(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -24,9 +26,25 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     }
   }
   if (url.pathname === "/api/status" && request.method === "GET") {
-    const lock = await env.DB.prepare(`SELECT devices.label FROM printer_lock JOIN devices ON devices.id = printer_lock.holder_device_id
-      WHERE singleton = 1 AND lease_expires_at > ? AND printer_paired = 1`).bind(Math.floor(Date.now() / 1000)).first<{ label: string }>();
-    return jsonResponse({ active: Boolean(lock), printer_host: lock?.label ?? null });
+    const now = Math.floor(Date.now() / 1000);
+    const rawCode = url.searchParams.get("code");
+    if (rawCode !== null) {
+      const code = normalizePairCode(rawCode);
+      if (!code) return jsonResponse({ active: false, printer_host: null, code: null });
+      const host = await env.DB.prepare(
+        "SELECT code, host_name, lease_expires_at FROM printer_hosts WHERE code = ? LIMIT 1",
+      ).bind(code).first<Pick<PrinterHostRow, "code" | "host_name" | "lease_expires_at">>();
+      if (!host) return jsonResponse({ active: false, printer_host: null, code: null });
+      return jsonResponse({
+        active: host.lease_expires_at > now,
+        printer_host: host.host_name,
+        code: host.code,
+      });
+    }
+    const host = await env.DB.prepare(
+      "SELECT code, host_name FROM printer_hosts WHERE lease_expires_at > ? ORDER BY lease_expires_at DESC LIMIT 1",
+    ).bind(now).first<Pick<PrinterHostRow, "code" | "host_name">>();
+    return jsonResponse({ active: Boolean(host), printer_host: host?.host_name ?? null, code: host?.code ?? null });
   }
   if (url.pathname === "/api/device/init" && request.method === "POST") {
     return initializeDevice(request, env);
@@ -41,6 +59,9 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   }
   if (url.pathname === "/api/printer/register" && request.method === "POST") {
     return registerPrinter(request, env);
+  }
+  if (url.pathname === "/api/printer/rotate-code" && request.method === "POST") {
+    return rotateHostCode(request, env);
   }
   if (url.pathname === "/api/printer/heartbeat" && request.method === "POST") {
     return heartbeatPrinter(request, env);

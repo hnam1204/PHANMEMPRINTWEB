@@ -128,8 +128,8 @@ function principalFromRow(row: DeviceRow): DevicePrincipal {
   };
 }
 
-export function isSupportedPrinter(device: Pick<DevicePrincipal, "deviceType" | "browser">): boolean {
-  return device.deviceType === "desktop" && (device.browser === "Chrome" || device.browser === "Edge");
+export function isSupportedPrinter(device: Pick<DevicePrincipal, "deviceType">): boolean {
+  return device.deviceType === "desktop";
 }
 
 async function refreshDeviceMetadata(env: Env, row: DeviceRow, request: Request, touchPoints: number, now: number): Promise<DeviceRow> {
@@ -220,7 +220,7 @@ export async function getCurrentDevice(request: Request, env: Env, now = Math.fl
     },
     isAdmin: !isAccessConfigured(env) || isAdminEmail(env, await authenticatedAccessEmail(request, env)),
     inApp: headerInfo.in_app,
-    printerSupported: isSupportedPrinter(device) && headerInfo.chromium,
+    printerSupported: isSupportedPrinter(device),
   });
   const { cookie_expires_at: cookieExpiresAt, cookie_refreshed_at: cookieRefreshedAt } = existing.row;
   if (cookieExpiresAt - now < COOKIE_RENEW_THRESHOLD_SECONDS &&

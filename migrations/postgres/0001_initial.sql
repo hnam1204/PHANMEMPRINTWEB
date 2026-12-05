@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS print_jobs (
   file_deleted_at INTEGER,
   completed_at INTEGER,
   device_id TEXT,
+  host_id TEXT,
   UNIQUE (sender_session_id, idempotency_key)
 );
 
@@ -36,6 +37,20 @@ CREATE INDEX IF NOT EXISTS print_jobs_queue_idx ON print_jobs(status, created_at
 CREATE INDEX IF NOT EXISTS print_jobs_sender_idx ON print_jobs(sender_session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS print_jobs_expiry_idx ON print_jobs(expires_at, status);
 CREATE INDEX IF NOT EXISTS idx_print_jobs_device ON print_jobs(device_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_print_jobs_host ON print_jobs(host_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS printer_hosts (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  device_id TEXT NOT NULL UNIQUE,
+  host_name TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  lease_expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_printer_hosts_code ON printer_hosts(code, lease_expires_at);
 
 CREATE TABLE IF NOT EXISTS printer_lock (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

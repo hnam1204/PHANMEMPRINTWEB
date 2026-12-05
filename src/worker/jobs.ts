@@ -1,9 +1,10 @@
 import { detectPrintFileType } from "../shared/magic";
 import type { JobStatus } from "../shared/domain";
 import { errorResponse, jsonResponse } from "./http";
+import { normalizePairCode } from "./pair-codes";
 import { hashToken, newId } from "./security";
 import { transitionJob } from "./state";
-import { JOB_TTL_SECONDS, type Env, type JobRow, type DevicePrincipal } from "./types";
+import { JOB_TTL_SECONDS, type Env, type JobRow, type DevicePrincipal, type PrinterHostRow } from "./types";
 import { getFileStorage, type FileStorage } from "./file-storage";
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -209,9 +210,23 @@ export async function createJob(
   const fileType = detectPrintFileType(bytes.subarray(0, 16));
   if (!fileType) return errorResponse("UNSUPPORTED_FILE", "Chỉ nhận tệp PDF, JPG hoặc PNG hợp lệ.", 415);
 
+  const hostCode = normalizePairCode(form.hostCode);
+  if (!hostCode) {
+    return errorResponse("INVALID_HOST_CODE", "Mã máy chủ phải gồm 6 ký tự chữ và số.", 422);
+  }
+  const host = await env.DB.prepare(
+    "SELECT id, host_name, lease_expires_at FROM printer_hosts WHERE code = ? LIMIT 1",
+  ).bind(hostCode).first<Pick<PrinterHostRow, "id" | "host_name" | "lease_expires_at">>();
+  if (!host) {
+    return errorResponse("HOST_NOT_FOUND", "Không tìm thấy máy chủ với mã này.", 404);
+  }
+  if (host.lease_expires_at <= now) {
+    return errorResponse("HOST_OFFLINE", "Máy chủ hiện không hoạt động. Hãy kiểm tra màn hình Máy chủ.", 409);
+  }
+
   const fileName = safeFileName(form.fileName, fileType.extension);
   const fileHash = await digestHex(bytes);
-  const payloadHash = await hashToken(JSON.stringify({ fileHash, fileName, ...options }));
+  const payloadHash = await hashToken(JSON.stringify({ fileHash, fileName, hostId: host.id, ...options }));
   const existing = await findIdempotentJob(env, sender.id, idempotencyKey);
   if (existing) {
     if (existing.payload_hash !== payloadHash) {
@@ -241,12 +256,12 @@ export async function createJob(
       `INSERT INTO print_jobs (
         id, sender_session_id, idempotency_key, payload_hash, host_name, file_key, file_name,
         content_type, size_bytes, copies, paper_size, orientation, color_mode, status,
-        created_at, expires_at, device_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?)`,
+        created_at, expires_at, device_id, host_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?)`,
     ).bind(
       id, sender.id, idempotencyKey, payloadHash, sender.label, fileKey, fileName,
       fileType.contentType, bytes.length, options.copies, options.paperSize, options.orientation,
-      options.colorMode, now, expiresAt, sender.id,
+      options.colorMode, now, expiresAt, sender.id, host.id,
     ).run();
   } catch {
     await fileStorage.delete(fileKey).catch(() => {

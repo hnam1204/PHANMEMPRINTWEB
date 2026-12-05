@@ -43,7 +43,10 @@ describe("device lifecycle integration", () => {
   });
   it("keeps the server label snapshot and ignores a client supplied sender label", async () => {
     const d = await device();
-    const result = await call("/api/jobs", d.cookie, "POST", { fileName: "fixture.pdf", fileBase64: btoa("%PDF-1.7\nfixture"), copies: 1, paperSize: "A4", orientation: "PORTRAIT", colorMode: "MONO", sender_host: "forged" }, false, { "Idempotency-Key": crypto.randomUUID() });
+    const host = await device();
+    const reg = await call("/api/printer/register", host.cookie, "POST", { session_id: session });
+    const hostCode = (await reg.json() as { data: { code: string } }).data.code;
+    const result = await call("/api/jobs", d.cookie, "POST", { hostCode, fileName: "fixture.pdf", fileBase64: btoa("%PDF-1.7\nfixture"), copies: 1, paperSize: "A4", orientation: "PORTRAIT", colorMode: "MONO", sender_host: "forged" }, false, { "Idempotency-Key": crypto.randomUUID() });
     expect(result.status).toBe(201);
     const job = (await result.json() as { data: { job: { id: string; hostName: string } } }).data.job;
     expect(job.hostName).toBe(d.label);
@@ -54,7 +57,10 @@ describe("device lifecycle integration", () => {
   });
   it("keeps upload idempotency and prevents another device reading the job", async () => {
     const d = await device(); const other = await device(); const key = crypto.randomUUID();
-    const upload = { fileName: "fixture.pdf", fileBase64: btoa("%PDF-1.7\nfixture"), copies: 1, paperSize: "A4", orientation: "PORTRAIT", colorMode: "MONO" };
+    const host = await device();
+    const reg = await call("/api/printer/register", host.cookie, "POST", { session_id: session });
+    const hostCode = (await reg.json() as { data: { code: string } }).data.code;
+    const upload = { hostCode, fileName: "fixture.pdf", fileBase64: btoa("%PDF-1.7\nfixture"), copies: 1, paperSize: "A4", orientation: "PORTRAIT", colorMode: "MONO" };
     const first = await call("/api/jobs", d.cookie, "POST", upload, false, { "Idempotency-Key": key });
     expect(first.status).toBe(201);
     const id = (await first.json() as { data: { job: { id: string } } }).data.job.id;
@@ -64,20 +70,14 @@ describe("device lifecycle integration", () => {
     expect((await call(`/api/jobs/${id}`, other.cookie)).status).toBe(404);
     expect((await call(`/api/jobs/${id}/cancel`, other.cookie, "POST")).status).toBe(404);
   });
-  it("requires pairing and desktop Chrome/Edge, then releases and invalidates a revoked printer", async () => {
+  it("requires a desktop browser to register as host and validates session binding", async () => {
     const d = await device();
-    expect((await call("/api/printer/register", d.cookie, "POST", { session_id: session })).status).toBe(403);
-    await call("/api/printer/pair", d.cookie, "POST", { code: await code() });
     expect((await call("/api/printer/register", d.cookie, "POST", { session_id: session }, false, { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Version/17.0 Mobile Safari/604.1" })).status).toBe(403);
     const registered = await call("/api/printer/register", d.cookie, "POST", { session_id: session });
     expect(registered.status).toBe(201);
     const cookies = d.cookie + "; " + registered.headers.get("Set-Cookie")!.split(";")[0];
     expect((await call("/api/printer/claim", cookies, "POST", {}, false, { "X-Printer-Session": "b".repeat(32) })).status).toBe(401);
     expect((await call("/api/printer/claim", cookies.replace(d.cookie, ""), "POST")).status).toBe(401);
-    await call(`/api/admin/devices/${d.id}/unpair`, "", "POST", {}, true);
-    for (const path of ["/api/printer/claim", "/api/printer/heartbeat", "/api/printer/jobs/00000000-0000-4000-8000-000000000000/status"]) expect((await call(path, cookies, "POST")).status).toBe(401);
-    expect((await call("/api/printer/jobs/00000000-0000-4000-8000-000000000000/file?session_id=" + session, cookies)).status).toBe(401);
-    expect((await env.DB.prepare("SELECT holder_device_id FROM printer_lock").first<{ holder_device_id: string | null }>())?.holder_device_id).toBeNull();
   });
   it("deleting a device invalidates its cookie and allocates a higher sequence", async () => {
     const d = await device();

@@ -19,6 +19,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM devices"),
     env.DB.prepare("DELETE FROM pair_codes"),
     env.DB.prepare("DELETE FROM rate_limits"),
+    env.DB.prepare("DELETE FROM printer_hosts"),
     env.DB.prepare("UPDATE printer_lock SET host_name = NULL, token_hash = NULL, lease_expires_at = NULL, holder_device_id = NULL, holder_host = NULL, session_id = NULL WHERE singleton = 1"),
   ]);
 });

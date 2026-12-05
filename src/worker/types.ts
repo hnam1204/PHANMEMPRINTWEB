@@ -42,6 +42,18 @@ export interface JobRow {
   lease_expires_at: number | null;
   completed_at: number | null;
   file_deleted_at: number | null;
+  host_id?: string | null;
+}
+
+export interface PrinterHostRow {
+  id: string;
+  code: string;
+  device_id: string;
+  host_name: string;
+  token_hash: string;
+  session_id: string;
+  lease_expires_at: number;
+  created_at: number;
 }
 
 export interface DeviceRow {

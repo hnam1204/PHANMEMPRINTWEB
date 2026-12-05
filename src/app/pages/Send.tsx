@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FileDrop } from "../components/FileDrop";
 import { JobRow } from "../components/JobRow";
 import { apiRequest, errorMessage, type Job } from "../types";
@@ -15,46 +15,84 @@ async function fileToBase64(file: File): Promise<string> {
   return parts.join("");
 }
 
-export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () => void }) {
+function normalizeHostInput(value: string): string {
+  return value.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6);
+}
+
+function savedHostCode(initialHostCode: string): string {
+  if (initialHostCode) {
+    try { localStorage.setItem("etp:host_code", initialHostCode); } catch { /* Optional storage. */ }
+    return initialHostCode;
+  }
+  try {
+    return normalizeHostInput(localStorage.getItem("etp:host_code") ?? "");
+  } catch {
+    return "";
+  }
+}
+
+export function Send({ hostName, initialHostCode = "" }: { hostName: string; initialHostCode?: string }) {
+  const [hostCode, setHostCode] = useState(() => savedHostCode(initialHostCode));
+  const [connectedHost, setConnectedHost] = useState<string | null>(null);
+  const [printerReady, setPrinterReady] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [copies, setCopies] = useState("1");
   const [paperSize, setPaperSize] = useState("A4");
   const [orientation, setOrientation] = useState("PORTRAIT");
   const [colorMode, setColorMode] = useState("MONO");
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [printerReady, setPrinterReady] = useState(false);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const attempt = useRef<{ file: File; options: string; key: string } | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    const refresh = async () => {
-      try {
-        const [jobResponse, printerResponse] = await Promise.all([
-          apiRequest<{ data: { jobs: Job[] } }>("/api/jobs"),
-          apiRequest<{ data: { active: boolean; printer_host: string | null } }>("/api/status"),
-        ]);
-        if (active) {
-          setJobs(jobResponse.data.jobs);
-          setPrinterReady(Boolean(printerResponse?.data.active));
-          setError("");
-        }
-      } catch (cause) {
-        if (active) setError(errorMessage(cause));
+  const normalizedCode = normalizeHostInput(hostCode);
+
+  const refresh = useCallback(async () => {
+    try {
+      const jobsReq = apiRequest<{ data: { jobs: Job[] } }>("/api/jobs");
+      const statusReq = normalizedCode.length === 6
+        ? apiRequest<{ data: { active: boolean; printer_host: string | null } }>(`/api/status?code=${encodeURIComponent(normalizedCode)}`)
+        : Promise.resolve(null);
+      const [jobResponse, statusResponse] = await Promise.all([jobsReq, statusReq]);
+      setJobs(jobResponse.data.jobs);
+      if (statusResponse) {
+        setPrinterReady(Boolean(statusResponse.data.active));
+        setConnectedHost(statusResponse.data.printer_host);
+      } else {
+        setPrinterReady(false);
+        setConnectedHost(null);
       }
-    };
+      setError("");
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }, [normalizedCode]);
+
+  useEffect(() => {
     void refresh();
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5000);
-    return () => { active = false; document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer); };
-  }, []);
+    return () => { document.removeEventListener("visibilitychange", onVisible); window.clearInterval(timer); };
+  }, [refresh]);
+
+  function onHostCodeChange(value: string) {
+    const clean = normalizeHostInput(value);
+    setHostCode(clean);
+    try {
+      if (clean) localStorage.setItem("etp:host_code", clean);
+      else localStorage.removeItem("etp:host_code");
+    } catch { /* Optional preference storage. */ }
+  }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
+    if (normalizedCode.length !== 6) {
+      setError("Hãy nhập đủ 6 ký tự mã máy chủ.");
+      return;
+    }
     if (!file) {
       setError("Hãy chọn một tệp để gửi.");
       return;
@@ -65,16 +103,16 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
     try {
       if (file.size > 20 * 1024 * 1024) throw new Error("Tệp vượt quá giới hạn 20 MB.");
       const base64 = await fileToBase64(file);
-      const options = JSON.stringify({ copies, paperSize, orientation, colorMode });
+      const options = JSON.stringify({ hostCode: normalizedCode, copies, paperSize, orientation, colorMode });
       if (attempt.current?.file !== file || attempt.current.options !== options) attempt.current = { file, options, key: randomId() };
       await apiRequest("/api/jobs", {
         method: "POST",
         headers: { "Idempotency-Key": attempt.current.key },
-        body: JSON.stringify({ fileName: file.name, fileBase64: base64, copies, paperSize, orientation, colorMode }),
+        body: JSON.stringify({ hostCode: normalizedCode, fileName: file.name, fileBase64: base64, copies, paperSize, orientation, colorMode }),
       });
       setFile(null);
       attempt.current = null;
-      setMessage("Đã gửi lệnh in. Tệp sẽ tự xóa sau 20 phút.");
+      setMessage("Đã gửi lệnh in tới máy chủ. Tệp sẽ tự xóa sau 20 phút.");
       const refreshed = await apiRequest<{ data: { jobs: Job[] } }>("/api/jobs");
       setJobs(refreshed.data.jobs);
     } catch (cause) {
@@ -85,14 +123,21 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
   }
 
   const recent = jobs.slice(0, 5);
+  const statusLabel = normalizedCode.length < 6
+    ? "Chưa nhập mã máy chủ"
+    : printerReady
+      ? `Đã kết nối: ${connectedHost ?? normalizedCode}`
+      : connectedHost
+        ? `Máy chủ ${connectedHost} đang ngoại tuyến`
+        : "Không tìm thấy mã máy chủ";
 
   return (
     <section className="page-content">
       <header className="page-header">
         <div><p className="eyebrow">Epson Temp Print</p><h1>Gửi tài liệu in</h1></div>
-        <button className={`connection-pill${printerReady ? " is-ready" : ""}`} onClick={onPrinter}>
-          <span className="connection-dot" aria-hidden="true" />{printerReady ? "Máy in sẵn sàng" : "Máy in chưa hoạt động"}
-        </button>
+        <span className={`connection-pill${printerReady ? " is-ready" : ""}`}>
+          <span className="connection-dot" aria-hidden="true" />{statusLabel}
+        </span>
       </header>
 
       {error && <p className="notice notice-error" role="alert">{error}</p>}
@@ -100,6 +145,25 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
 
       <div className="send-grid">
         <form className="panel send-panel" onSubmit={(event) => void submit(event)}>
+          <div className="host-connect-box">
+            <div className="field-stack">
+              <label htmlFor="host-code">Mã máy chủ (6 ký tự từ màn hình Máy chủ)</label>
+              <input
+                id="host-code"
+                className="host-code-input"
+                type="text"
+                inputMode="text"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={7}
+                placeholder="VD: A7K9Q2"
+                value={hostCode}
+                onChange={(event) => onHostCodeChange(event.currentTarget.value)}
+                required
+              />
+            </div>
+          </div>
+
           <FileDrop file={file} onFileChange={setFile} />
           <div className="form-grid">
             <div className="field-stack">
@@ -119,7 +183,7 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
               <select id="color-mode" value={colorMode} onChange={(event) => setColorMode(event.currentTarget.value)}><option value="MONO">Đen trắng</option><option value="COLOR">Màu</option></select>
             </div>
           </div>
-          <button className="button button-primary submit-button" type="submit" disabled={pending || !file}>
+          <button className="button button-primary submit-button" type="submit" disabled={pending || !file || !printerReady}>
             {pending ? "Đang gửi…" : "Gửi in"}
           </button>
           <p className="form-footnote">Tệp được xóa tự động sau 20 phút · Máy gửi: {hostName}</p>
@@ -128,7 +192,7 @@ export function Send({ hostName, onPrinter }: { hostName: string; onPrinter: () 
         <section className="panel recent-panel" aria-labelledby="recent-heading">
           <div className="panel-heading"><h2 id="recent-heading">Lệnh in gần đây</h2></div>
           {recent.length === 0 ? (
-            <p className="empty-state">Chưa có lệnh in. Chọn một tệp để bắt đầu.</p>
+            <p className="empty-state">Chưa có lệnh in. Nhập mã máy chủ và chọn một tệp để bắt đầu.</p>
           ) : (
             <div className="job-list">{recent.map((job) => <JobRow key={job.id} job={job} />)}</div>
           )}

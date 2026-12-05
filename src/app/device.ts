@@ -17,8 +17,15 @@ export function takePairCode(location: Pick<Location, "pathname" | "search" | "h
   return code;
 }
 
-export function printerAvailability(me: { printerSupported: boolean; device: { printerPaired: boolean } }): "unsupported" | "unpaired" | "available" {
-  return !me.printerSupported ? "unsupported" : !me.device.printerPaired ? "unpaired" : "available";
+export function takeHostCode(location: Pick<Location, "search" | "hash">): string {
+  const query = new URLSearchParams(location.search);
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const raw = query.get("host") ?? hash.get("host") ?? "";
+  return raw.replace(/[\s-]/g, "").toUpperCase().slice(0, 6);
+}
+
+export function printerAvailability(me: { printerSupported: boolean }): "unsupported" | "available" {
+  return !me.printerSupported ? "unsupported" : "available";
 }
 
 export async function copyText(text: string, nav: { clipboard?: Pick<Clipboard, "writeText"> } = navigator, doc: Document = document): Promise<void> {

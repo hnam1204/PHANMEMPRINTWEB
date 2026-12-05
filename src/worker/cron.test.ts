@@ -24,18 +24,15 @@ async function createSender(_hostName = "Client-01"): Promise<string> {
   expect(response.status).toBe(201);
   return response.headers.get("Set-Cookie")!.split(";")[0];
 }
-async function createPrinter(_hostName = "Printer-01"): Promise<string> {
+async function createPrinter(_hostName = "Printer-01"): Promise<{ cookie: string; code: string }> {
   const cookie = await createSender();
-  const created = await api("/api/admin/pair-codes", { method: "POST", headers: { "X-Dev-Admin-Email": "admin@example.test" } });
-  const code = (await created.json()).data.code;
-  const paired = await api("/api/printer/pair", { method: "POST", headers: { Cookie: cookie }, body: JSON.stringify({ code }) });
-  expect(paired.status).toBe(200);
   const response = await api("/api/printer/register", { method: "POST", headers: { Cookie: cookie, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36" }, body: JSON.stringify({ session_id: "a".repeat(32) }) });
   expect(response.status).toBe(201);
-  return cookie + "; " + response.headers.get("Set-Cookie")!.split(";")[0];
+  const { code } = (await response.json()).data as { code: string };
+  return { cookie: cookie + "; " + response.headers.get("Set-Cookie")!.split(";")[0], code };
 }
 
-async function enqueue(token: string): Promise<string> {
+async function enqueue(token: string, hostCode: string): Promise<string> {
   const form = new FormData();
   form.set("file", new File(["%PDF-1.7\ncron fixture"], "cron.pdf", { type: "application/pdf" }));
   form.set("copies", "1");
@@ -45,7 +42,7 @@ async function enqueue(token: string): Promise<string> {
   const response = await api("/api/jobs", {
     method: "POST",
     headers: { Cookie: token, "Idempotency-Key": crypto.randomUUID() },
-    body: JSON.stringify({ fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
+    body: JSON.stringify({ hostCode, fileName: (form.get("file") as File).name, fileBase64: btoa(await (form.get("file") as File).text()), copies: form.get("copies"), paperSize: form.get("paperSize"), orientation: form.get("orientation"), colorMode: form.get("colorMode") }),
   });
   const body = await response.json() as { data: { job: { id: string } } };
   expect(response.status).toBe(201);
@@ -63,7 +60,8 @@ async function row(id: string): Promise<{ status: string; file_key: string; file
 describe("scheduled TTL and lease cleanup", () => {
   it("expires old jobs and removes their Neon Object Storage files", async () => {
     const sender = await createSender();
-    const id = await enqueue(sender);
+    const printer = await createPrinter();
+    const id = await enqueue(sender, printer.code);
     const existing = await row(id);
     expect(testFileStorage.has(existing.file_key)).toBe(true);
     await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?").bind(1, id).run();
@@ -93,10 +91,10 @@ describe("scheduled TTL and lease cleanup", () => {
   it("returns an abandoned claim to the queue and releases a stale printer lease", async () => {
     const sender = await createSender();
     const printer = await createPrinter();
-    const id = await enqueue(sender);
+    const id = await enqueue(sender, printer.code);
     const claim = await api("/api/printer/claim", {
       method: "POST",
-      headers: { Cookie: printer },
+      headers: { Cookie: printer.cookie },
     });
     expect(claim.status).toBe(200);
     await env.DB.prepare("UPDATE print_jobs SET lease_expires_at = 1 WHERE id = ?").bind(id).run();
@@ -107,7 +105,6 @@ describe("scheduled TTL and lease cleanup", () => {
     const lock = await env.DB.prepare("SELECT token_hash FROM printer_lock WHERE singleton = 1")
       .first<{ token_hash: string | null }>();
     expect(summary.recoveredClaims).toBe(1);
-    expect(summary.resetPrinterLeases).toBe(1);
     expect(recovered.status).toBe("QUEUED");
     expect(recovered.attempt_count).toBe(1);
     expect(lock?.token_hash).toBeNull();
@@ -116,8 +113,8 @@ describe("scheduled TTL and lease cleanup", () => {
   it("stops retrying a claim after the third attempt", async () => {
     const sender = await createSender();
     const printer = await createPrinter();
-    const id = await enqueue(sender);
-    await api("/api/printer/claim", { method: "POST", headers: { Cookie: printer } });
+    const id = await enqueue(sender, printer.code);
+    await api("/api/printer/claim", { method: "POST", headers: { Cookie: printer.cookie } });
     await env.DB.prepare("UPDATE print_jobs SET attempt_count = 3, lease_expires_at = 1 WHERE id = ?")
       .bind(id)
       .run();
@@ -131,11 +128,11 @@ describe("scheduled TTL and lease cleanup", () => {
   it("marks a timed-out spooler operation UNCERTAIN and never requeues it", async () => {
     const sender = await createSender();
     const printer = await createPrinter();
-    const id = await enqueue(sender);
-    await api("/api/printer/claim", { method: "POST", headers: { Cookie: printer } });
+    const id = await enqueue(sender, printer.code);
+    await api("/api/printer/claim", { method: "POST", headers: { Cookie: printer.cookie } });
     const printing = await api(`/api/printer/jobs/${id}/status`, {
       method: "POST",
-      headers: { Cookie: printer, "Content-Type": "application/json" },
+      headers: { Cookie: printer.cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ status: "PRINTING" }),
     });
     expect(printing.status).toBe(200);

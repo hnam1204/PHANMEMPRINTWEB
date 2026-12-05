@@ -27,9 +27,9 @@ function DeviceGlyph({ type }: { type: Me["device"]["deviceType"] }) {
   );
 }
 
-export function Role({ me, previous, onSelect, onDevices }: { me: Me; previous: UserRole | null; onSelect: (role: UserRole) => void; onDevices: () => void }) {
+export function Role({ me, previous, onSelect }: { me: Me; previous: UserRole | null; onSelect: (role: UserRole) => void }) {
   const availability = printerAvailability(me);
-  const validPrevious = previous === "sender" || previous === "printer" && availability === "available";
+  const validPrevious = previous === "sender" || (previous === "printer" && availability === "available");
   const [automatic, setAutomatic] = useState(Boolean(validPrevious));
   const [role, setRole] = useState<UserRole | null>(validPrevious ? previous : null);
   useEffect(() => {
@@ -37,18 +37,17 @@ export function Role({ me, previous, onSelect, onDevices }: { me: Me; previous: 
     const timer = window.setTimeout(() => onSelect(role), 1000);
     return () => window.clearTimeout(timer);
   }, [automatic, role, onSelect]);
-  const reason = availability === "unsupported" ? "Máy in cần Chrome hoặc Edge trên máy tính." : "Chưa ghép nối. Nhờ quản trị viên tạo mã ghép nối trong mục Thiết bị.";
   return <main className="role-page">
     <header className="role-heading">
       <p className="eyebrow">Epson Temp Print</p>
       <h1>Thiết bị này dùng để làm gì?</h1>
-      <p>Chọn vai trò để bắt đầu. Tên máy đã được cấp tự động.</p>
+      <p>Chọn vai trò để kết nối và in tài liệu qua mã máy chủ.</p>
     </header>
     <section className="device-summary" aria-label="Thông tin thiết bị hiện tại">
       <span className="device-summary-icon" aria-hidden="true"><DeviceGlyph type={me.device.deviceType} /></span>
       <div className="device-summary-body">
         <strong>Máy này: {me.device.label}</strong>
-        <p>Quản trị viên có thể đổi tên máy này</p>
+        <p>Thiết bị được nhận diện tự động theo trình duyệt</p>
       </div>
     </section>
     {automatic && <p className="notice role-auto-notice" role="status"><span>Đang mở vai trò đã chọn…</span> <button className="button button-small button-subtle" onClick={() => { setAutomatic(false); setRole(null); }}>Đổi vai trò</button></p>}
@@ -61,7 +60,7 @@ export function Role({ me, previous, onSelect, onDevices }: { me: Me; previous: 
           <input type="radio" name="role" checked={role === "sender"} onChange={() => { setAutomatic(false); setRole("sender"); }} />
         </div>
         <h2>Máy con</h2>
-        <p>Chọn tài liệu và gửi đến máy in đang hoạt động.</p>
+        <p>Nhập mã máy chủ, chọn tài liệu và gửi in.</p>
       </label>
       <label className={`role-card radio-card${availability !== "available" ? " is-disabled" : ""}${role === "printer" ? " is-selected" : ""}`}>
         <div className="role-card-top">
@@ -70,18 +69,16 @@ export function Role({ me, previous, onSelect, onDevices }: { me: Me; previous: 
           </span>
           <input type="radio" name="role" checked={role === "printer"} disabled={availability !== "available"} onChange={() => { setAutomatic(false); setRole("printer"); }} />
         </div>
-        <h2>Máy in</h2>
-        <p>{availability === "available" ? "Đã ghép nối. Máy này có thể nhận lệnh in Epson." : reason}</p>
+        <h2>Máy chủ (Máy in)</h2>
+        <p>{availability === "available" ? "Kết nối máy in Epson, tự sinh mã để máy con nhập và gửi lệnh." : "Máy chủ cần mở trên trình duyệt máy tính."}</p>
       </label>
     </div>
     <div className="role-actions">
       <div className="role-actions-main">
-        <button className="button button-primary" disabled={!role} onClick={() => role && onSelect(role)}>{role === "printer" ? "Đặt làm máy in" : "Vào trang gửi"}</button>
+        <button className="button button-primary" disabled={!role} onClick={() => role && onSelect(role)}>{role === "printer" ? "Mở máy chủ nhận lệnh" : "Vào trang gửi"}</button>
         {!role && <p className="role-hint">Chọn một vai trò để tiếp tục.</p>}
       </div>
-      {me.isAdmin && <button className="button button-subtle" onClick={onDevices}>Quản lý thiết bị</button>}
     </div>
-    <p className="role-footnote" title="Mỗi lần mở cửa sổ ẩn danh hoặc xóa cookie là một thiết bị mới. Máy in mất cookie phải ghép nối lại.">ⓘ Cửa sổ ẩn danh hoặc xóa cookie sẽ tạo thiết bị mới. Máy in cần ghép nối lại.</p>
+    <p className="role-footnote" title="Mỗi lần mở cửa sổ ẩn danh hoặc xóa cookie là một thiết bị mới.">ⓘ Cửa sổ ẩn danh hoặc xóa cookie sẽ tạo thiết bị mới.</p>
   </main>;
 }
-
