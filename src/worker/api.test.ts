@@ -772,4 +772,55 @@ describe("API trust boundaries", () => {
     const deferredWithActiveJob = await runInDurableObject(hub, (instance) => (instance as unknown as PrintHub).processIdleRotation(idleRotateAt + 700));
     expect(deferredWithActiveJob).toBeNull();
   });
+
+  it("syncs the host printer list to clients and stores chosen printerName on print jobs", async () => {
+    const printer = await printerSession();
+    const sender = await senderSession();
+
+    const unauth = await callApi("/api/printer/printers", {
+      method: "POST",
+      headers: { Cookie: sender },
+      body: JSON.stringify({ printers: [{ name: "Fake Printer" }] }),
+    });
+    expect(unauth.status).toBe(401);
+
+    const publish = await callApi("/api/printer/printers", {
+      method: "POST",
+      headers: { Cookie: printer.cookie },
+      body: JSON.stringify({
+        printers: [
+          { name: "  EPSON L3210 Series  ", isDefault: true, status: "Sẵn sàng" },
+          { name: "epson l3210 series", isDefault: false },
+          { name: "Canon LBP 2900", isDefault: false, status: "Sẵn sàng" },
+        ],
+      }),
+    });
+    expect(publish.status).toBe(200);
+    const published = await publish.json();
+    expect(published.data.printers).toEqual([
+      { name: "EPSON L3210 Series", isDefault: true, status: "Sẵn sàng" },
+      { name: "Canon LBP 2900", isDefault: false, status: "Sẵn sàng" },
+    ]);
+
+    const statusRes = await (await callApi(`/api/status?code=${printer.code}`)).json();
+    expect(statusRes.data.printers).toEqual(published.data.printers);
+
+    const submit = await callApi("/api/jobs", {
+      method: "POST",
+      headers: { Cookie: sender, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({
+        hostCode: printer.code,
+        fileName: "mau.pdf",
+        fileBase64: btoa("%PDF-1.7\nprinter-pick"),
+        copies: 1,
+        paperSize: "A4",
+        orientation: "PORTRAIT",
+        colorMode: "COLOR",
+        printSettings: { printerName: "Canon LBP 2900", paperSize: "A4", duplex: "one-sided" },
+      }),
+    });
+    expect(submit.status).toBe(201);
+    const created = await submit.json();
+    expect(created.data.job.printSettings.printerName).toBe("Canon LBP 2900");
+  });
 });

@@ -47,6 +47,12 @@ export interface JobRow {
   print_settings?: string | null;
 }
 
+export interface HostPrinterOption {
+  name: string;
+  isDefault?: boolean;
+  status?: string | null;
+}
+
 export interface PrinterHostRow {
   id: string;
   code: string;

@@ -8,7 +8,60 @@ import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 import { copyText, printerSessionId, randomId } from "../device";
 import { useHubSocket } from "../realtime";
-import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, isNetworkError, remainingLabel, type Job, type PrintSettings } from "../types";
+import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, isNetworkError, remainingLabel, type HostPrinterOption, type Job, type PrintSettings } from "../types";
+
+const LOCAL_BRIDGE_URL = "http://127.0.0.1:47123";
+
+function readStoredPrinters(): HostPrinterOption[] {
+  try {
+    const raw = localStorage.getItem("etp:host_printers");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((p): p is HostPrinterOption => Boolean(p && typeof p.name === "string")) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function fetchLocalBridgePrinters(): Promise<HostPrinterOption[] | null> {
+  try {
+    const res = await fetch(`${LOCAL_BRIDGE_URL}/printers`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(1200),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { printers?: HostPrinterOption[] };
+    return Array.isArray(body.printers) ? body.printers : [];
+  } catch {
+    return null;
+  }
+}
+
+async function selectLocalBridgePrinter(name: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${LOCAL_BRIDGE_URL}/select-printer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+      signal: AbortSignal.timeout(700),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function encodePowerShellBase64(script: string): string {
+  const bytes = new Uint8Array(script.length * 2);
+  for (let i = 0; i < script.length; i += 1) {
+    const code = script.charCodeAt(i);
+    bytes[i * 2] = code & 0xff;
+    bytes[i * 2 + 1] = code >> 8;
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
 
 interface PrinterSyncResponse {
   code: string;
@@ -19,6 +72,7 @@ interface PrinterSyncResponse {
   completedToday: number;
   connectedSenders: number;
   idleRotateAt?: number | null;
+  printers?: HostPrinterOption[];
   jobs: Job[];
   claimedJob: Job | null;
 }
@@ -32,14 +86,6 @@ function readBoolPref(key: string, fallback: boolean): boolean {
     return val === null ? fallback : val === "1";
   } catch {
     return fallback;
-  }
-}
-
-function readStringPref(key: string): string {
-  try {
-    return localStorage.getItem(key) ?? "";
-  } catch {
-    return "";
   }
 }
 
@@ -77,7 +123,9 @@ export function Printer({
   const [documentLoaded, setDocumentLoaded] = useState(false);
   const [autoPrint, setAutoPrint] = useState(() => readBoolPref("etp:auto_print", true));
   const [autoAdvance, setAutoAdvance] = useState(() => readBoolPref("etp:auto_advance", isStandaloneMode()));
-  const [printerLabel, setPrinterLabel] = useState(() => readStringPref("etp:printer_name"));
+  const [printers, setPrinters] = useState<HostPrinterOption[]>(readStoredPrinters);
+  const [printerDraft, setPrinterDraft] = useState("");
+  const [bridgeActive, setBridgeActive] = useState(false);
   const [standalone] = useState(isStandaloneMode);
   const [busyConflict, setBusyConflict] = useState(false);
   const [pending, setPending] = useState(false);
@@ -85,6 +133,7 @@ export function Printer({
   const [message, setMessage] = useState("");
   const [directOpen, setDirectOpen] = useState(false);
   const [directFile, setDirectFile] = useState<File | null>(null);
+  const [directPrinterName, setDirectPrinterName] = useState("");
   const [directCopies, setDirectCopies] = useState("1");
   const [directPaperSize, setDirectPaperSize] = useState<PrintSettings["paperSize"]>("A4");
   const [directOrientation, setDirectOrientation] = useState<"PORTRAIT" | "LANDSCAPE">("PORTRAIT");
@@ -99,8 +148,12 @@ export function Printer({
   const registration = useRef<Promise<{ data: { code: string; idleRotateAt?: number | null } } | null> | null>(null);
   const readyRef = useRef(false);
   const hostCodeRef = useRef("");
+  const printersRef = useRef<HostPrinterOption[]>(printers);
+  const bridgeActiveRef = useRef(false);
   readyRef.current = ready;
   hostCodeRef.current = hostCode;
+  printersRef.current = printers;
+  bridgeActiveRef.current = bridgeActive;
   const tabChannelRef = useRef<BroadcastChannel | null>(null);
 
   const syncQueue = useCallback(async () => {
@@ -117,6 +170,9 @@ export function Printer({
         setOverview(data);
         if (typeof data.connectedSenders === "number") setConnectedSenders(data.connectedSenders);
         if (data.idleRotateAt !== undefined) setIdleRotateAt(data.idleRotateAt ?? null);
+        if (Array.isArray(data.printers) && data.printers.length > 0 && printersRef.current.length === 0) {
+          setPrinters(data.printers);
+        }
         setLastSyncedAt(Math.floor(Date.now() / 1000));
         if (data.code) {
           if (hostCodeRef.current && hostCodeRef.current !== data.code) {
@@ -164,6 +220,8 @@ export function Printer({
         setIdleRotateAt(event.idleRotateAt ?? Math.floor(Date.now() / 1000) + 600);
         setMessage("Chưa có máy con kết nối sau 10 phút — đã tự đổi sang mã mới để bảo mật.");
         void syncQueue();
+      } else if (event.type === "host:printers" && Array.isArray(event.printers)) {
+        setPrinters(event.printers);
       } else if (event.type === "job:purged" && event.jobId) {
         const purgedId = event.jobId;
         if (printingJobRef.current?.id === purgedId) {
@@ -410,6 +468,10 @@ export function Printer({
         }
       }
 
+      if (currentJob.printSettings?.printerName && bridgeActiveRef.current) {
+        await selectLocalBridgePrinter(currentJob.printSettings.printerName);
+      }
+
       frameWin.focus();
       frameWin.print();
     } catch (cause) {
@@ -444,21 +506,148 @@ export function Printer({
     try { localStorage.setItem("etp:auto_advance", next ? "1" : "0"); } catch { /* Optional storage. */ }
   }
 
-  function savePrinterLabel(value: string) {
-    setPrinterLabel(value);
-    try { localStorage.setItem("etp:printer_name", value); } catch { /* Optional storage. */ }
+  const pushHostPrinters = useCallback(async (nextList: HostPrinterOption[]) => {
+    setPrinters(nextList);
+    try { localStorage.setItem("etp:host_printers", JSON.stringify(nextList)); } catch { /* Optional storage. */ }
+    if (!readyRef.current) return;
+    await apiRequest<{ data: { printers: HostPrinterOption[] } }>("/api/printer/printers", {
+      method: "POST",
+      body: JSON.stringify({ printers: nextList }),
+    }).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    void fetchLocalBridgePrinters().then((found) => {
+      if (!active) return;
+      if (found !== null) {
+        setBridgeActive(true);
+        if (found.length > 0) {
+          void pushHostPrinters(found);
+          return;
+        }
+      } else {
+        setBridgeActive(false);
+      }
+      if (printersRef.current.length > 0) {
+        void pushHostPrinters(printersRef.current);
+      }
+    });
+    return () => { active = false; };
+  }, [ready, pushHostPrinters]);
+
+  useEffect(() => {
+    if (printers.length === 0) {
+      setDirectPrinterName("");
+      return;
+    }
+    if (!directPrinterName || !printers.some((item) => item.name === directPrinterName)) {
+      setDirectPrinterName(printers.find((item) => item.isDefault)?.name ?? printers[0].name);
+    }
+  }, [printers, directPrinterName]);
+
+  async function scanWindowsPrinters() {
+    setError("");
+    const found = await fetchLocalBridgePrinters();
+    if (found === null) {
+      setBridgeActive(false);
+      setMessage("Chưa thấy cầu nối Windows. Hãy mở file .bat để tự quét máy in thật, hoặc thêm tên máy in bên dưới.");
+      return;
+    }
+    setBridgeActive(true);
+    await pushHostPrinters(found);
+    setMessage(found.length > 0
+      ? `Đã quét và chia sẻ ${found.length} máy in từ Windows cho khách hàng chọn.`
+      : "Chưa tìm thấy máy in vật lý nào trên Windows.");
+  }
+
+  async function addManualPrinter(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const clean = printerDraft.trim();
+    if (!clean) return;
+    if (printers.some((item) => item.name.toLowerCase() === clean.toLowerCase())) {
+      setError("Máy in này đã có trong danh sách.");
+      return;
+    }
+    setError("");
+    const next = [...printers, { name: clean, isDefault: printers.length === 0, status: "Sẵn sàng" }];
+    setPrinterDraft("");
+    await pushHostPrinters(next);
+    setMessage(`Đã thêm "${clean}" vào danh sách máy in cho khách chọn.`);
+  }
+
+  async function setDefaultPrinterOption(name: string) {
+    const next = printers.map((item) => ({ ...item, isDefault: item.name === name }));
+    if (bridgeActive) await selectLocalBridgePrinter(name);
+    await pushHostPrinters(next);
+    setMessage(`Đã đặt "${name}" làm máy in mặc định.`);
+  }
+
+  async function removePrinterOption(name: string) {
+    const remaining = printers.filter((item) => item.name !== name);
+    if (remaining.length > 0 && !remaining.some((item) => item.isDefault)) {
+      remaining[0] = { ...remaining[0], isDefault: true };
+    }
+    await pushHostPrinters(remaining);
   }
 
   function downloadKioskLauncher() {
     const baseUrl = `${window.location.origin}/in?kiosk=1`;
-    const psConfig = "$printers = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit' }); if ($printers.Count -gt 0) { $pick = ($printers | Where-Object { $_.Name -match 'EPSON' } | Select-Object -First 1); if (-not $pick) { $pick = ($printers | Where-Object { $_.Default } | Select-Object -First 1) }; if (-not $pick) { $pick = $printers[0] }; if (-not $pick.Default) { (New-Object -ComObject WScript.Network).SetDefaultPrinter($pick.Name) }; $prefDir = Join-Path $env:LocalAppData 'NHN-Print-Kiosk\\Default'; New-Item -ItemType Directory -Force -Path $prefDir | Out-Null; $prefFile = Join-Path $prefDir 'Preferences'; $prefs = if (Test-Path $prefFile) { try { Get-Content $prefFile -Raw | ConvertFrom-Json } catch { [pscustomobject]@{} } } else { [pscustomobject]@{} }; $sticky = (@{ version = 2; recentDestinations = @(@{ id = $pick.Name; origin = 'local'; capabilities = $null; displayName = $pick.Name; extensionId = ''; extensionName = '' }); isHeaderFooterEnabled = $false; isCssBackgroundEnabled = $true } | ConvertTo-Json -Compress -Depth 6); if (-not $prefs.printing) { $prefs | Add-Member -NotePropertyName printing -NotePropertyValue ([pscustomobject]@{}) -Force }; $prefs.printing | Add-Member -NotePropertyName print_preview_sticky_settings -NotePropertyValue ([pscustomobject]@{ appState = $sticky }) -Force; [System.IO.File]::WriteAllText($prefFile, ($prefs | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false))); Write-Host ('May in tu dong: ' + $pick.Name) } else { Write-Host 'Chua tim thay may in vat ly (Epson) tren Windows. Hay cam may in truoc.' }";
+    const psInit = "$printers = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit|Send To OneNote' }); if ($printers.Count -gt 0) { $pick = ($printers | Where-Object { $_.Name -match 'EPSON' } | Select-Object -First 1); if (-not $pick) { $pick = ($printers | Where-Object { $_.Default } | Select-Object -First 1) }; if (-not $pick) { $pick = $printers[0] }; if (-not $pick.Default) { (New-Object -ComObject WScript.Network).SetDefaultPrinter($pick.Name) }; $prefDir = Join-Path $env:LocalAppData 'NHN-Print-Kiosk\\Default'; New-Item -ItemType Directory -Force -Path $prefDir | Out-Null; $prefFile = Join-Path $prefDir 'Preferences'; $prefs = if (Test-Path $prefFile) { try { Get-Content $prefFile -Raw | ConvertFrom-Json } catch { [pscustomobject]@{} } } else { [pscustomobject]@{} }; $sticky = (@{ version = 2; recentDestinations = @(); isHeaderFooterEnabled = $false; isCssBackgroundEnabled = $true } | ConvertTo-Json -Compress -Depth 6); if (-not $prefs.printing) { $prefs | Add-Member -NotePropertyName printing -NotePropertyValue ([pscustomobject]@{}) -Force }; $prefs.printing | Add-Member -NotePropertyName print_preview_sticky_settings -NotePropertyValue ([pscustomobject]@{ appState = $sticky }) -Force; [System.IO.File]::WriteAllText($prefFile, ($prefs | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false))); Write-Host ('May in mac dinh: ' + $pick.Name) } else { Write-Host 'Chua tim thay may in vat ly tren Windows.' }";
+    const psBridge = [
+      "$listener = [System.Net.HttpListener]::new()",
+      "$listener.Prefixes.Add('http://127.0.0.1:47123/')",
+      "try { $listener.Start() } catch { exit 0 }",
+      "function Send-Json($res, $code, $obj) {",
+      "  $res.StatusCode = $code",
+      "  $res.Headers['Access-Control-Allow-Origin'] = '*'",
+      "  $res.Headers['Access-Control-Allow-Private-Network'] = 'true'",
+      "  $res.Headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'",
+      "  $res.Headers['Access-Control-Allow-Headers'] = 'Content-Type'",
+      "  $res.ContentType = 'application/json; charset=utf-8'",
+      "  $bytes = [System.Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress -Depth 5))",
+      "  $res.OutputStream.Write($bytes, 0, $bytes.Length)",
+      "  $res.Close()",
+      "}",
+      "while ($listener.IsListening) {",
+      "  $ctx = $listener.GetContext()",
+      "  $req = $ctx.Request",
+      "  $res = $ctx.Response",
+      "  try {",
+      "    if ($req.HttpMethod -eq 'OPTIONS') { Send-Json $res 204 @{ ok = $true }; continue }",
+      "    if ($req.Url.AbsolutePath -eq '/printers') {",
+      "      $raw = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit|Send To OneNote' })",
+      "      $list = @($raw | ForEach-Object { @{ name = [string]$_.Name; isDefault = [bool]$_.Default; status = if ($_.WorkOffline) { 'Ngoại tuyến' } else { 'Sẵn sàng' } } })",
+      "      Send-Json $res 200 @{ printers = $list }",
+      "      continue",
+      "    }",
+      "    if ($req.HttpMethod -eq 'POST' -and $req.Url.AbsolutePath -eq '/select-printer') {",
+      "      $reader = [System.IO.StreamReader]::new($req.InputStream, [System.Text.Encoding]::UTF8)",
+      "      $bodyText = $reader.ReadToEnd(); $reader.Close()",
+      "      $name = ''",
+      "      try { $name = [string](($bodyText | ConvertFrom-Json).name) } catch {}",
+      "      $ok = $false",
+      "      if ($name) {",
+      "        $match = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $name } | Select-Object -First 1",
+      "        if ($match) { try { (New-Object -ComObject WScript.Network).SetDefaultPrinter($match.Name); $ok = $true } catch {} }",
+      "      }",
+      "      Send-Json $res 200 @{ ok = $ok }",
+      "      continue",
+      "    }",
+      "    Send-Json $res 404 @{ error = 'not_found' }",
+      "  } catch { try { Send-Json $res 500 @{ error = 'bridge_error' } } catch {} }",
+      "}",
+    ].join("\r\n");
+    const encodedBridge = encodePowerShellBase64(psBridge);
     const script = [
       "@echo off",
       "setlocal",
       'set "PC_NAME=%COMPUTERNAME%"',
       `set "TARGET_URL=${baseUrl}&pc=%PC_NAME: =+%"`,
       'set "PROFILE_DIR=%LocalAppData%\\NHN-Print-Kiosk"',
-      `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psConfig}"`,
+      `start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ${encodedBridge}`,
+      `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psInit}"`,
       'if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
       '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
       "  exit /b",
@@ -492,7 +681,7 @@ export function Printer({
     link.click();
     link.remove();
     URL.revokeObjectURL(objectUrl);
-    setMessage("Đã tải epson-auto-print.bat. Nhấp đúp file này trên Windows để in tự động không cần chọn hộp thoại.");
+    setMessage("Đã tải epson-auto-print.bat (bản mới hỗ trợ tự đọc danh sách máy in Windows cho khách chọn).");
   }
 
   async function activate(force = false) {
@@ -599,6 +788,7 @@ export function Printer({
       if (directFile.size > 20 * 1024 * 1024) throw new Error("Tệp vượt quá giới hạn 20 MB.");
       const base64 = await fileToBase64(directFile);
       const printSettings: PrintSettings = {
+        ...(directPrinterName ? { printerName: directPrinterName } : {}),
         paperSize: directPaperSize,
         pageRange: "all",
         pageRangeText: "",
@@ -650,7 +840,7 @@ export function Printer({
           <div>
             <p className="eyebrow">NHN · Epson Temp Print · Máy chủ</p>
             <h1>Máy chủ nhận lệnh in</h1>
-            <div className="topbar-meta"><DeviceNameBadge hostName={hostName} suffix={printerLabel ? ` · ${printerLabel}` : ""} onUpdated={onRefreshDevice} /></div>
+            <div className="topbar-meta"><DeviceNameBadge hostName={hostName} suffix={printers.find((p) => p.isDefault)?.name ? ` · ${printers.find((p) => p.isDefault)?.name}` : ""} onUpdated={onRefreshDevice} /></div>
           </div>
         </div>
         <div className="role-topbar-actions">
@@ -722,6 +912,18 @@ export function Printer({
           <div className="direct-print-grid">
             <FileDrop file={directFile} onFileChange={setDirectFile} />
             <div className="direct-print-options">
+              {printers.length > 0 && (
+                <div className="ctrlp-row">
+                  <label htmlFor="direct-printer">Máy in</label>
+                  <select id="direct-printer" value={directPrinterName} onChange={(e) => setDirectPrinterName(e.currentTarget.value)}>
+                    {printers.map((item) => (
+                      <option key={item.name} value={item.name}>
+                        {item.name}{item.isDefault ? " (Mặc định)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="ctrlp-row">
                 <label htmlFor="direct-copies">Số bản</label>
                 <input id="direct-copies" type="number" min="1" max="99" required value={directCopies} onChange={(e) => setDirectCopies(e.currentTarget.value)} />
@@ -811,6 +1013,11 @@ export function Printer({
                 return (
                   <>
                     <p className="current-print-meta">{formatPrintSummary(currentJob)} · gửi từ {currentJob.hostName}</p>
+                    {currentJob.printSettings?.printerName && (
+                      <p className="print-target-badge">
+                        Máy in khách chọn: <strong>{currentJob.printSettings.printerName}</strong>
+                      </p>
+                    )}
                     <div className={`document-frame-wrap${currentJob.colorMode === "MONO" ? " is-mono" : ""}`}>
                       {printable ? (
                         <>
@@ -901,31 +1108,58 @@ export function Printer({
 
             <details className="panel kiosk-card kiosk-details">
               <summary className="kiosk-summary">
-                <span>Cài đặt máy in & tự động in</span>
+                <span>Danh sách máy in & tự động in</span>
                 <span className={`kiosk-mode-tag${standalone ? " is-kiosk" : ""}`}>
-                  {standalone ? "App / Kiosk" : "Tab thường · Tải .bat"}
+                  {printers.length > 0 ? `${printers.length} máy in · ` : ""}{standalone ? "App / Kiosk" : "Tab thường"}
                 </span>
               </summary>
               <div className="kiosk-details-body">
-                <div className="field-stack">
-                  <label htmlFor="local-printer-name">Tên máy in đang dùng (mặc định Windows)</label>
+                <form className="host-printer-add-row" onSubmit={(e) => void addManualPrinter(e)}>
                   <input
                     id="local-printer-name"
                     type="text"
-                    placeholder="VD: EPSON L3210 Series (Default Windows)"
-                    value={printerLabel}
-                    onChange={(e) => savePrinterLabel(e.currentTarget.value)}
+                    placeholder="Thêm máy in (VD: EPSON L3210, Canon 2900…)"
+                    value={printerDraft}
+                    onChange={(e) => setPrinterDraft(e.currentTarget.value)}
                   />
-                </div>
+                  <button type="submit" className="button button-small button-outline" disabled={!printerDraft.trim()}>+ Thêm</button>
+                </form>
+                {printers.length > 0 ? (
+                  <ul className="host-printer-chips" aria-label="Danh sách máy in chia sẻ cho khách">
+                    {printers.map((item) => (
+                      <li key={item.name} className={`host-printer-chip${item.isDefault ? " is-default" : ""}`}>
+                        <div className="host-printer-chip-info">
+                          <strong>{item.name}</strong>
+                          <span>{item.isDefault ? "Mặc định" : "Dự phòng"}{item.status ? ` · ${item.status}` : ""}</span>
+                        </div>
+                        <div className="host-printer-chip-actions">
+                          {!item.isDefault && (
+                            <button type="button" className="button button-small button-subtle" onClick={() => void setDefaultPrinterOption(item.name)}>
+                              Đặt mặc định
+                            </button>
+                          )}
+                          <button type="button" className="button button-small button-danger" aria-label={`Xóa ${item.name}`} onClick={() => void removePrinterOption(item.name)}>
+                            ×
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="kiosk-note">Chưa có danh sách máy in riêng — khách sẽ gửi về máy in mặc định.</p>
+                )}
                 <div className="kiosk-actions">
+                  <button type="button" className="button button-small button-outline" onClick={() => void scanWindowsPrinters()}>
+                    {bridgeActive ? "Quét lại máy in Windows" : "Quét máy in Windows"}
+                  </button>
                   <button type="button" className="button button-small button-primary" onClick={downloadKioskLauncher}>
                     Tải file mở In Tự Động (.bat)
                   </button>
                 </div>
                 <p className="kiosk-note">
-                  {standalone
-                    ? "Đang chạy chế độ Kiosk tự in thẳng qua máy in mặc định Windows."
-                    : <>Tab thường luôn hỏi hộp thoại In. Đặt Epson làm <strong>máy in mặc định Windows</strong> rồi chạy file <code>.bat</code> để tự động in không cần bấm tay.</>}
+                  {bridgeActive
+                    ? "Đã kết nối cầu nối Windows: tự đọc máy in thật và đồng bộ cho khách hàng chọn."
+                    : <>Chạy file <code>.bat</code> để Windows tự quét máy in thật & tự động in, hoặc thêm tay tên máy in ở trên để khách chọn loại máy in.</>}
                 </p>
               </div>
             </details>

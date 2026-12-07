@@ -11,7 +11,14 @@ export type JobStatus =
   | "CANCELLED"
   | "EXPIRED";
 
+export interface HostPrinterOption {
+  name: string;
+  isDefault?: boolean;
+  status?: string | null;
+}
+
 export interface PrintSettings {
+  printerName?: string;
   paperSize: "A3" | "A4" | "A5" | "Letter" | "Legal";
   pageRange: "all" | "odd" | "even" | "custom";
   pageRangeText: string;
@@ -51,6 +58,7 @@ export function formatPrintSummary(job: Pick<Job, "copies" | "paperSize" | "orie
   ];
   const s = job.printSettings;
   if (s) {
+    if (s.printerName) parts.unshift(`Máy in: ${s.printerName}`);
     if (s.pageRange === "odd") parts.push("Trang lẻ");
     else if (s.pageRange === "even") parts.push("Trang chẵn");
     else if (s.pageRange === "custom" && s.pageRangeText) parts.push(`Trang ${s.pageRangeText}`);

@@ -2,10 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import { getFileStorage } from "./file-storage";
 import { updateRotatingHostCode } from "./pair-codes";
 import { connectPostgres } from "./postgres";
-import { HOST_IDLE_ROTATE_SECONDS, MAX_CONNECTED_SENDERS, type Env, type PrinterHostRow } from "./types";
+import { HOST_IDLE_ROTATE_SECONDS, MAX_CONNECTED_SENDERS, type Env, type HostPrinterOption, type PrinterHostRow } from "./types";
 
 export interface HubEvent {
-  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "host:code-rotated" | "senders:count";
+  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "host:code-rotated" | "host:printers" | "senders:count";
   jobId?: string;
   status?: string;
   active?: boolean;
@@ -14,6 +14,7 @@ export interface HubEvent {
   idleRotateAt?: number | null;
   reason?: string;
   count?: number;
+  printers?: HostPrinterOption[];
 }
 
 export interface PurgeTask {
@@ -43,10 +44,12 @@ interface HubNotifyPayload {
   idleWatch?: IdleWatchTask;
   clearIdleWatch?: boolean;
   disconnectSenders?: boolean;
+  setPrinters?: HostPrinterOption[];
 }
 
 const IDLE_HOST_KEY = "idle:host";
 const IDLE_ROTATE_KEY = "idle:rotate";
+const HOST_PRINTERS_KEY = "host:printers";
 
 export class PrintHub extends DurableObject<Env> {
   private countSenderDevices(exclude?: WebSocket): number {
@@ -202,7 +205,9 @@ export class PrintHub extends DurableObject<Env> {
         try {
           const count = this.countSenderDevices();
           const idleRotateAt = await this.getIdleRotateAt();
+          const printers = (await this.ctx.storage.get<HostPrinterOption[]>(HOST_PRINTERS_KEY)) ?? [];
           server.send(JSON.stringify({ type: "senders:count", count, idleRotateAt } satisfies HubEvent));
+          server.send(JSON.stringify({ type: "host:printers", printers } satisfies HubEvent));
         } catch {
           // Ignore send failure on newly opened socket.
         }
@@ -210,20 +215,32 @@ export class PrintHub extends DurableObject<Env> {
         await this.ctx.storage.delete(IDLE_ROTATE_KEY);
         await this.scheduleNextAlarm();
         await this.pushSenderCount(undefined, null);
+        try {
+          const printers = (await this.ctx.storage.get<HostPrinterOption[]>(HOST_PRINTERS_KEY)) ?? [];
+          server.send(JSON.stringify({ type: "host:printers", printers } satisfies HubEvent));
+        } catch {
+          // Ignore send failure on newly opened socket.
+        }
       }
       return new Response(null, { status: 101, webSocket: client });
     }
 
     if (request.method === "GET" && url.pathname === "/senders-count") {
       const count = this.countSenderDevices();
-      const idleRotateAt = count > 0 ? null : await this.getIdleRotateAt();
-      return new Response(JSON.stringify({ count, idleRotateAt }), {
+      const [idleRotateAt, printers] = await Promise.all([
+        count > 0 ? Promise.resolve(null) : this.getIdleRotateAt(),
+        this.ctx.storage.get<HostPrinterOption[]>(HOST_PRINTERS_KEY),
+      ]);
+      return new Response(JSON.stringify({ count, idleRotateAt, printers: printers ?? [] }), {
         headers: { "Content-Type": "application/json" },
       });
     }
 
     if (request.method === "POST" && url.pathname === "/notify") {
       const payload = (await request.json()) as HubNotifyPayload;
+      if (payload.setPrinters !== undefined) {
+        await this.ctx.storage.put<HostPrinterOption[]>(HOST_PRINTERS_KEY, payload.setPrinters);
+      }
       this.broadcast(payload.target, payload.deviceId, payload.event);
 
       if (payload.disconnectSenders) {

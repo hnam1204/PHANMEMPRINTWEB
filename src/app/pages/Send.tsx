@@ -6,7 +6,7 @@ import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { useHubSocket } from "../realtime";
 import { ensureNotificationPermission, jobOutcomeNotice, sendDesktopNotification, supportsBrowserNotifications, type OutcomeNotice } from "../notifications";
-import { apiRequest, errorMessage, fileToBase64, formatBytes, type Job, type JobStatus, type PrintSettings } from "../types";
+import { apiRequest, errorMessage, fileToBase64, formatBytes, type HostPrinterOption, type Job, type JobStatus, type PrintSettings } from "../types";
 import { isTouchAppleDevice, randomId, supportsInlinePdfIframe } from "../device";
 
 type JobFilter = "all" | "active" | "done";
@@ -43,6 +43,8 @@ export function Send({
   const [hostCode, setHostCode] = useState(() => savedHostCode(initialHostCode));
   const [connectedHost, setConnectedHost] = useState<string | null>(null);
   const [printerReady, setPrinterReady] = useState(false);
+  const [hostPrinters, setHostPrinters] = useState<HostPrinterOption[]>([]);
+  const [selectedPrinter, setSelectedPrinter] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
@@ -91,7 +93,7 @@ export function Send({
     try {
       const jobsReq = apiRequest<{ data: { jobs: Job[] } }>("/api/jobs");
       const statusReq = normalizedCode.length === 6
-        ? apiRequest<{ data: { active: boolean; printer_host: string | null } }>(`/api/status?code=${encodeURIComponent(normalizedCode)}`)
+        ? apiRequest<{ data: { active: boolean; printer_host: string | null; printers?: HostPrinterOption[] } }>(`/api/status?code=${encodeURIComponent(normalizedCode)}`)
         : Promise.resolve(null);
       const [jobResponse, statusResponse] = await Promise.all([jobsReq, statusReq]);
       if (knownStatusesRef.current === null) {
@@ -103,6 +105,7 @@ export function Send({
       if (statusResponse) {
         const nextReady = Boolean(statusResponse.data.active);
         const nextHost = statusResponse.data.printer_host;
+        const nextPrinters = Array.isArray(statusResponse.data.printers) ? statusResponse.data.printers : [];
         const prevHost = hostSnapshotRef.current;
         if (prevHost && prevHost.code === normalizedCode && prevHost.ready && !nextReady) {
           const text = nextHost
@@ -116,10 +119,12 @@ export function Send({
         hostSnapshotRef.current = { code: normalizedCode, ready: nextReady, host: nextHost };
         setPrinterReady(nextReady);
         setConnectedHost(nextHost);
+        setHostPrinters(nextPrinters);
       } else {
         hostSnapshotRef.current = null;
         setPrinterReady(false);
         setConnectedHost(null);
+        setHostPrinters([]);
       }
       setError("");
     } catch (cause) {
@@ -141,6 +146,8 @@ export function Send({
       } else if (event.type === "job:purged" && event.jobId) {
         setJobs((prev) => prev.filter((job) => job.id !== event.jobId));
         setPreviewJob((prev) => (prev && prev.id === event.jobId ? null : prev));
+      } else if (event.type === "host:printers" && Array.isArray(event.printers)) {
+        setHostPrinters(event.printers);
       } else if (event.type === "host:status") {
         setPrinterReady(Boolean(event.active));
         if (event.hostName) setConnectedHost(event.hostName);
@@ -192,6 +199,16 @@ export function Send({
       setOutcomeNotice({ tone: latestNotice.tone, text: latestNotice.text });
     }
   }, [jobs, connectedHost, notifyEnabled]);
+
+  useEffect(() => {
+    if (hostPrinters.length === 0) {
+      setSelectedPrinter("");
+      return;
+    }
+    if (!selectedPrinter || !hostPrinters.some((item) => item.name === selectedPrinter)) {
+      setSelectedPrinter(hostPrinters.find((item) => item.isDefault)?.name ?? hostPrinters[0].name);
+    }
+  }, [hostPrinters, selectedPrinter]);
 
   useEffect(() => {
     void refresh();
@@ -258,6 +275,7 @@ export function Send({
       if (file.size > 20 * 1024 * 1024) throw new Error("Tệp vượt quá giới hạn 20 MB.");
       const base64 = await fileToBase64(file);
       const printSettings: PrintSettings = {
+        ...(selectedPrinter ? { printerName: selectedPrinter } : {}),
         paperSize,
         pageRange,
         pageRangeText: pageRange === "custom" ? pageRangeText.trim() : "",
@@ -458,6 +476,23 @@ export function Send({
           <div className="panel-heading">
             <h2>Thiết lập in</h2>
             <span className="ctrlp-summary-tag">{copies} bản · {paperSize}</span>
+          </div>
+
+          <div className="ctrlp-row">
+            <label htmlFor="target-printer">Loại máy in</label>
+            {hostPrinters.length > 0 ? (
+              <select id="target-printer" value={selectedPrinter} onChange={(e) => setSelectedPrinter(e.currentTarget.value)}>
+                {hostPrinters.map((item) => (
+                  <option key={item.name} value={item.name}>
+                    {item.name}{item.isDefault ? " (Mặc định)" : ""}{item.status && item.status !== "Sẵn sàng" ? ` · ${item.status}` : ""}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select id="target-printer" disabled value="">
+                <option value="">{printerReady ? "Mặc định tại máy chủ" : "Chưa kết nối máy chủ"}</option>
+              </select>
+            )}
           </div>
 
           <div className="ctrlp-row">

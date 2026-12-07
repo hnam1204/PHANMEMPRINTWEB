@@ -5,6 +5,7 @@ import {
   authenticatePrinter,
   authenticatePrinterHost,
   claimNextJob,
+  getHubSenderState,
   heartbeatPrinter,
   printerJobFile,
   printerQueue,
@@ -12,6 +13,7 @@ import {
   releasePrinter,
   rotateHostCode,
   syncPrinter,
+  updateHostPrinters,
   updatePrinterJobStatus,
 } from "./printer";
 import { cancelSenderJob, createJob, getSenderJob, getSenderJobFile, listSenderJobs } from "./jobs";
@@ -32,15 +34,17 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
     const rawCode = url.searchParams.get("code");
     if (rawCode !== null) {
       const code = normalizePairCode(rawCode);
-      if (!code) return jsonResponse({ active: false, printer_host: null, code: null });
+      if (!code) return jsonResponse({ active: false, printer_host: null, code: null, printers: [] });
       const host = await env.DB.prepare(
-        "SELECT code, host_name, lease_expires_at FROM printer_hosts WHERE code = ? LIMIT 1",
-      ).bind(code).first<Pick<PrinterHostRow, "code" | "host_name" | "lease_expires_at">>();
-      if (!host) return jsonResponse({ active: false, printer_host: null, code: null });
+        "SELECT id, code, host_name, lease_expires_at FROM printer_hosts WHERE code = ? LIMIT 1",
+      ).bind(code).first<Pick<PrinterHostRow, "id" | "code" | "host_name" | "lease_expires_at">>();
+      if (!host) return jsonResponse({ active: false, printer_host: null, code: null, printers: [] });
+      const hubState = await getHubSenderState(env, host.id);
       return jsonResponse({
         active: host.lease_expires_at > now,
         printer_host: host.host_name,
         code: host.code,
+        printers: hubState.printers,
       });
     }
     const host = await env.DB.prepare(
@@ -97,6 +101,9 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
   }
   if (url.pathname === "/api/printer/rotate-code" && request.method === "POST") {
     return rotateHostCode(request, env, undefined, ctx);
+  }
+  if (url.pathname === "/api/printer/printers" && request.method === "POST") {
+    return updateHostPrinters(request, env);
   }
   if (url.pathname === "/api/printer/heartbeat" && request.method === "POST") {
     return heartbeatPrinter(request, env);

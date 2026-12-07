@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import type { HostPrinterOption } from "./types";
 
 export interface HubSocketEvent {
-  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "host:code-rotated" | "senders:count";
+  type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "host:code-rotated" | "host:printers" | "senders:count";
   jobId?: string;
   status?: string;
   active?: boolean;
@@ -10,6 +11,7 @@ export interface HubSocketEvent {
   idleRotateAt?: number | null;
   reason?: string;
   count?: number;
+  printers?: HostPrinterOption[];
 }
 
 export function useHubSocket(

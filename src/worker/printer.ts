@@ -6,7 +6,7 @@ import { authenticateDevice, isSupportedPrinter } from "./devices";
 import { findJob, deleteJobFile, publicJob, buildJobFileResponse, purgeExpiredJob } from "./jobs";
 import { generatePairCode, updateRotatingHostCode } from "./pair-codes";
 import { transitionJob } from "./state";
-import { HOST_IDLE_ROTATE_SECONDS, PRINTER_LEASE_SECONDS, type Env, type JobRow, type PrinterHostRow } from "./types";
+import { HOST_IDLE_ROTATE_SECONDS, PRINTER_LEASE_SECONDS, type Env, type HostPrinterOption, type JobRow, type PrinterHostRow } from "./types";
 
 const SESSION_ID_PATTERN = /^[a-f0-9]{32,64}$/i;
 
@@ -242,23 +242,78 @@ export async function claimNextJob(
   return jsonResponse({ job: result.kind === "ok" ? publicJob(result.job) : null });
 }
 
-async function getHubSenderState(
+export async function getHubSenderState(
   env: Env,
   hostId: string,
-): Promise<{ count: number; idleRotateAt: number | null }> {
-  if (!env.PRINT_HUB) return { count: 0, idleRotateAt: null };
+): Promise<{ count: number; idleRotateAt: number | null; printers: HostPrinterOption[] }> {
+  if (!env.PRINT_HUB) return { count: 0, idleRotateAt: null, printers: [] };
   try {
     const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(hostId));
     const response = await stub.fetch("https://hub.internal/senders-count");
-    if (!response.ok) return { count: 0, idleRotateAt: null };
-    const body = (await response.json()) as { count?: number; idleRotateAt?: number | null };
+    if (!response.ok) return { count: 0, idleRotateAt: null, printers: [] };
+    const body = (await response.json()) as { count?: number; idleRotateAt?: number | null; printers?: HostPrinterOption[] };
     return {
       count: typeof body.count === "number" && Number.isFinite(body.count) ? Math.max(0, body.count) : 0,
       idleRotateAt: typeof body.idleRotateAt === "number" && Number.isFinite(body.idleRotateAt) ? body.idleRotateAt : null,
+      printers: Array.isArray(body.printers) ? body.printers : [],
     };
   } catch {
-    return { count: 0, idleRotateAt: null };
+    return { count: 0, idleRotateAt: null, printers: [] };
   }
+}
+
+export function sanitizePrinters(raw: unknown): HostPrinterOption[] | null {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set<string>();
+  const clean: HostPrinterOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const rawName = typeof rec.name === "string"
+      ? rec.name.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()
+      : "";
+    if (!rawName || [...rawName].length > 80) continue;
+    const key = rawName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const status = typeof rec.status === "string"
+      ? rec.status.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 40) || null
+      : null;
+    clean.push({
+      name: rawName,
+      isDefault: Boolean(rec.isDefault),
+      status,
+    });
+    if (clean.length >= 20) break;
+  }
+  return clean;
+}
+
+export async function updateHostPrinters(
+  request: Request,
+  env: Env,
+  now = Math.floor(Date.now() / 1000),
+): Promise<Response> {
+  const auth = await authenticatePrinterHost(request, env, now);
+  if (!auth) return errorResponse("UNAUTHORIZED", "Phiên máy chủ đã hết hạn.", 401);
+  const body = await readJsonObject(request);
+  const printers = sanitizePrinters(body?.printers);
+  if (!printers) {
+    return errorResponse("INVALID_REQUEST", "Danh sách máy in không hợp lệ.", 400);
+  }
+  if (env.PRINT_HUB) {
+    const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(auth.hostId));
+    await stub.fetch("https://hub.internal/notify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target: "all",
+        setPrinters: printers,
+        event: { type: "host:printers", printers },
+      }),
+    }).catch(() => undefined);
+  }
+  return jsonResponse({ printers });
 }
 
 async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx?: ExecutionContext) {
@@ -293,6 +348,7 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx
     completedToday: counts?.completedToday ?? 0,
     connectedSenders: hubState.count,
     idleRotateAt: hubState.idleRotateAt,
+    printers: hubState.printers,
     jobs: rows.results.map(publicJob),
   };
 }

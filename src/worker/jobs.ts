@@ -13,6 +13,7 @@ const JOB_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/;
 
 export interface PrintSettings {
+  printerName?: string;
   paperSize: "A3" | "A4" | "A5" | "Letter" | "Legal";
   pageRange: "all" | "odd" | "even" | "custom";
   pageRangeText: string;
@@ -158,6 +159,9 @@ function parseOptions(form: Record<string, unknown>): PrintOptions | null {
   const duplex = typeof extra.duplex === "string" && DUPLEX_MODES.has(extra.duplex)
     ? (extra.duplex as PrintSettings["duplex"])
     : "one-sided";
+  const printerName = typeof extra.printerName === "string"
+    ? extra.printerName.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 80) || undefined
+    : undefined;
 
   const legacyPaperSize: "A4" | "Letter" = rawPaperSize === "Letter" || rawPaperSize === "Legal" ? "Letter" : "A4";
   return {
@@ -166,6 +170,7 @@ function parseOptions(form: Record<string, unknown>): PrintOptions | null {
     orientation,
     colorMode,
     printSettings: {
+      ...(printerName ? { printerName } : {}),
       paperSize: rawPaperSize as PrintSettings["paperSize"],
       pageRange,
       pageRangeText,
