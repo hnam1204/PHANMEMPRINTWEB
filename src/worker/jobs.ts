@@ -104,13 +104,14 @@ export function publicJob(job: JobRow): PublicJob {
 }
 
 function safeFileName(name: string, extension: string): string {
-  const basename = name.split(/[\\/]/).pop() ?? "";
-  const stem = basename
-    .replace(/\.[^.]*$/, "")
-    .replace(/[^\p{L}\p{N} _.-]/gu, "_")
+  const cleaned = (name.split(/[\\/]/).pop() ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
     .trim()
-    .slice(0, 80);
-  return `${stem || "document"}.${extension}`;
+    .slice(0, 200);
+  if (!cleaned || cleaned === "." || cleaned === "..") {
+    return `document.${extension}`;
+  }
+  return cleaned;
 }
 
 const EXTENDED_PAPERS = new Set(["A3", "A4", "A5", "Letter", "Legal"]);
@@ -496,11 +497,15 @@ export async function buildJobFileResponse(env: Env, job: JobRow, forceDownload 
   if (!file) return errorResponse("FILE_GONE", "Tệp tạm thời không còn tồn tại.", 410);
 
   const dispositionType = !forceDownload && isBrowserPrintable(job.content_type) ? "inline" : "attachment";
+  const encodedFileName = encodeURIComponent(job.file_name).replace(
+    /['()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
   const headers = new Headers({
     ...securityHeaders,
     "Content-Type": job.content_type,
     "Content-Length": String(job.size_bytes),
-    "Content-Disposition": `${dispositionType}; filename*=UTF-8''${encodeURIComponent(job.file_name)}`,
+    "Content-Disposition": `${dispositionType}; filename*=UTF-8''${encodedFileName}`,
     "Cache-Control": "no-store, private, max-age=0",
     "X-Frame-Options": "SAMEORIGIN",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'",

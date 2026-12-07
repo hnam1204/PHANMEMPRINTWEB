@@ -855,4 +855,33 @@ describe("API trust boundaries", () => {
     expect(syncData.senders[0].label).toBe("Quay-Thu-Ngan");
     ws.close();
   });
+
+  it("preserves exact original filename including parentheses, accents, and extension case", async () => {
+    const printer = await printerSession();
+    const sender = await senderSession();
+    const originalName = "ĐỀ ÔN (1) [Bản chính] - 2026.DOCX";
+
+    const submit = await callApi("/api/jobs", {
+      method: "POST",
+      headers: { Cookie: sender, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({
+        hostCode: printer.code,
+        fileName: `C:\\Users\\Demo\\${originalName}`,
+        fileBase64: btoa("word-doc-content"),
+        copies: 1,
+        paperSize: "A4",
+        orientation: "PORTRAIT",
+        colorMode: "COLOR",
+      }),
+    });
+    expect(submit.status).toBe(201);
+    const created = (await submit.json()).data.job as { id: string; fileName: string };
+    expect(created.fileName).toBe(originalName);
+
+    const download = await callApi(`/api/jobs/${created.id}/file?download=1`, { headers: { Cookie: sender } });
+    expect(download.status).toBe(200);
+    const disp = download.headers.get("Content-Disposition") ?? "";
+    expect(disp).toContain("attachment; filename*=UTF-8''");
+    expect(decodeURIComponent(disp.split("filename*=UTF-8''")[1])).toBe(originalName);
+  });
 });
