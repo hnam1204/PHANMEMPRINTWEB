@@ -126,6 +126,7 @@ export function Printer({
   const [printers, setPrinters] = useState<HostPrinterOption[]>(readStoredPrinters);
   const [printerDraft, setPrinterDraft] = useState("");
   const [bridgeActive, setBridgeActive] = useState(false);
+  const [bridgeFeedback, setBridgeFeedback] = useState("");
   const [standalone] = useState(isStandaloneMode);
   const [busyConflict, setBusyConflict] = useState(false);
   const [pending, setPending] = useState(false);
@@ -519,7 +520,9 @@ export function Printer({
   useEffect(() => {
     if (!ready) return;
     let active = true;
-    void fetchLocalBridgePrinters().then((found) => {
+    let retryTimer: number | null = null;
+    const syncPrintersFromLocal = async (allowRetry: boolean) => {
+      const found = await fetchLocalBridgePrinters();
       if (!active) return;
       if (found !== null) {
         setBridgeActive(true);
@@ -529,12 +532,19 @@ export function Printer({
         }
       } else {
         setBridgeActive(false);
+        if (allowRetry) {
+          retryTimer = window.setTimeout(() => void syncPrintersFromLocal(false), 2500);
+        }
       }
       if (printersRef.current.length > 0) {
         void pushHostPrinters(printersRef.current);
       }
-    });
-    return () => { active = false; };
+    };
+    void syncPrintersFromLocal(true);
+    return () => {
+      active = false;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
   }, [ready, pushHostPrinters]);
 
   useEffect(() => {
@@ -549,17 +559,22 @@ export function Printer({
 
   async function scanWindowsPrinters() {
     setError("");
+    setBridgeFeedback("Đang quét máy in từ Windows…");
     const found = await fetchLocalBridgePrinters();
     if (found === null) {
       setBridgeActive(false);
-      setMessage("Chưa thấy cầu nối Windows. Hãy mở file .bat để tự quét máy in thật, hoặc thêm tên máy in bên dưới.");
+      const notice = "Không kết nối được cầu nối Windows (127.0.0.1:47123). Hãy tải lại và mở bằng file .bat mới, hoặc thêm tên máy in thủ công bên trên.";
+      setBridgeFeedback(notice);
+      setMessage(notice);
       return;
     }
     setBridgeActive(true);
     await pushHostPrinters(found);
-    setMessage(found.length > 0
-      ? `Đã quét và chia sẻ ${found.length} máy in từ Windows cho khách hàng chọn.`
-      : "Chưa tìm thấy máy in vật lý nào trên Windows.");
+    const notice = found.length > 0
+      ? `Đã quét và chia sẻ ${found.length} máy in từ Windows cho khách chọn.`
+      : "Đã kết nối cầu nối nhưng Windows chưa có máy in vật lý nào (Epson, Canon…). Bạn có thể thêm tay tên máy in bên trên.";
+    setBridgeFeedback(notice);
+    setMessage(notice);
   }
 
   async function addManualPrinter(event: React.FormEvent<HTMLFormElement>) {
@@ -594,19 +609,45 @@ export function Printer({
 
   function downloadKioskLauncher() {
     const baseUrl = `${window.location.origin}/in?kiosk=1`;
-    const psInit = "$printers = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit|Send To OneNote' }); if ($printers.Count -gt 0) { $pick = ($printers | Where-Object { $_.Name -match 'EPSON' } | Select-Object -First 1); if (-not $pick) { $pick = ($printers | Where-Object { $_.Default } | Select-Object -First 1) }; if (-not $pick) { $pick = $printers[0] }; if (-not $pick.Default) { (New-Object -ComObject WScript.Network).SetDefaultPrinter($pick.Name) }; $prefDir = Join-Path $env:LocalAppData 'NHN-Print-Kiosk\\Default'; New-Item -ItemType Directory -Force -Path $prefDir | Out-Null; $prefFile = Join-Path $prefDir 'Preferences'; $prefs = if (Test-Path $prefFile) { try { Get-Content $prefFile -Raw | ConvertFrom-Json } catch { [pscustomobject]@{} } } else { [pscustomobject]@{} }; $sticky = (@{ version = 2; recentDestinations = @(); isHeaderFooterEnabled = $false; isCssBackgroundEnabled = $true } | ConvertTo-Json -Compress -Depth 6); if (-not $prefs.printing) { $prefs | Add-Member -NotePropertyName printing -NotePropertyValue ([pscustomobject]@{}) -Force }; $prefs.printing | Add-Member -NotePropertyName print_preview_sticky_settings -NotePropertyValue ([pscustomobject]@{ appState = $sticky }) -Force; [System.IO.File]::WriteAllText($prefFile, ($prefs | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false))); Write-Host ('May in mac dinh: ' + $pick.Name) } else { Write-Host 'Chua tim thay may in vat ly tren Windows.' }";
+    const psInit = [
+      "$prefBase = Join-Path $env:LocalAppData 'NHN-Print-Kiosk'",
+      "$prefDir = Join-Path $prefBase 'Default'",
+      "New-Item -ItemType Directory -Force -Path $prefDir | Out-Null",
+      "$raw = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit|Send To OneNote' })",
+      "$list = @($raw | ForEach-Object { @{ name = [string]$_.Name; isDefault = [bool]$_.Default; status = if ($_.WorkOffline) { 'Ngoại tuyến' } else { 'Sẵn sàng' } } })",
+      "$json = (@{ printers = $list } | ConvertTo-Json -Compress -Depth 4)",
+      "$b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json)).Replace('+', '-').Replace('/', '_').TrimEnd('=')",
+      "[System.IO.File]::WriteAllText((Join-Path $prefBase 'printers.b64'), $b64, [System.Text.Encoding]::ASCII)",
+      "if ($raw.Count -gt 0) {",
+      "  $pick = ($raw | Where-Object { $_.Name -match 'EPSON' } | Select-Object -First 1)",
+      "  if (-not $pick) { $pick = ($raw | Where-Object { $_.Default } | Select-Object -First 1) }",
+      "  if (-not $pick) { $pick = $raw[0] }",
+      "  if (-not $pick.Default) { try { (New-Object -ComObject WScript.Network).SetDefaultPrinter($pick.Name) } catch {} }",
+      "  $prefFile = Join-Path $prefDir 'Preferences'",
+      "  $prefs = if (Test-Path $prefFile) { try { Get-Content $prefFile -Raw | ConvertFrom-Json } catch { [pscustomobject]@{} } } else { [pscustomobject]@{} }",
+      "  $sticky = (@{ version = 2; recentDestinations = @(); isHeaderFooterEnabled = $false; isCssBackgroundEnabled = $true } | ConvertTo-Json -Compress -Depth 6)",
+      "  if (-not $prefs.printing) { $prefs | Add-Member -NotePropertyName printing -NotePropertyValue ([pscustomobject]@{}) -Force }",
+      "  $prefs.printing | Add-Member -NotePropertyName print_preview_sticky_settings -NotePropertyValue ([pscustomobject]@{ appState = $sticky }) -Force",
+      "  [System.IO.File]::WriteAllText($prefFile, ($prefs | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))",
+      "  Write-Host ('May in mac dinh: ' + $pick.Name)",
+      "} else { Write-Host 'Chua tim thay may in vat ly tren Windows.' }",
+    ].join("\r\n");
     const psBridge = [
       "$listener = [System.Net.HttpListener]::new()",
       "$listener.Prefixes.Add('http://127.0.0.1:47123/')",
       "try { $listener.Start() } catch { exit 0 }",
-      "function Send-Json($res, $code, $obj) {",
-      "  $res.StatusCode = $code",
+      "function Add-Cors($res) {",
       "  $res.Headers['Access-Control-Allow-Origin'] = '*'",
       "  $res.Headers['Access-Control-Allow-Private-Network'] = 'true'",
       "  $res.Headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'",
-      "  $res.Headers['Access-Control-Allow-Headers'] = 'Content-Type'",
+      "  $res.Headers['Access-Control-Allow-Headers'] = 'Content-Type, Access-Control-Request-Private-Network'",
+      "}",
+      "function Send-Json($res, $code, $obj) {",
+      "  Add-Cors $res",
+      "  $res.StatusCode = $code",
       "  $res.ContentType = 'application/json; charset=utf-8'",
       "  $bytes = [System.Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress -Depth 5))",
+      "  $res.ContentLength64 = $bytes.Length",
       "  $res.OutputStream.Write($bytes, 0, $bytes.Length)",
       "  $res.Close()",
       "}",
@@ -615,7 +656,7 @@ export function Printer({
       "  $req = $ctx.Request",
       "  $res = $ctx.Response",
       "  try {",
-      "    if ($req.HttpMethod -eq 'OPTIONS') { Send-Json $res 204 @{ ok = $true }; continue }",
+      "    if ($req.HttpMethod -eq 'OPTIONS') { Add-Cors $res; $res.StatusCode = 200; $res.ContentLength64 = 0; $res.Close(); continue }",
       "    if ($req.Url.AbsolutePath -eq '/printers') {",
       "      $raw = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit|Send To OneNote' })",
       "      $list = @($raw | ForEach-Object { @{ name = [string]$_.Name; isDefault = [bool]$_.Default; status = if ($_.WorkOffline) { 'Ngoại tuyến' } else { 'Sẵn sàng' } } })",
@@ -639,15 +680,18 @@ export function Printer({
       "  } catch { try { Send-Json $res 500 @{ error = 'bridge_error' } } catch {} }",
       "}",
     ].join("\r\n");
+    const encodedInit = encodePowerShellBase64(psInit);
     const encodedBridge = encodePowerShellBase64(psBridge);
     const script = [
       "@echo off",
       "setlocal",
       'set "PC_NAME=%COMPUTERNAME%"',
-      `set "TARGET_URL=${baseUrl}&pc=%PC_NAME: =+%"`,
       'set "PROFILE_DIR=%LocalAppData%\\NHN-Print-Kiosk"',
       `start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ${encodedBridge}`,
-      `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psInit}"`,
+      `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedInit}`,
+      'set "PRINTERS_B64="',
+      'if exist "%PROFILE_DIR%\\printers.b64" set /p PRINTERS_B64=<"%PROFILE_DIR%\\printers.b64"',
+      `set "TARGET_URL=${baseUrl}&pc=%PC_NAME: =+%&printers=%PRINTERS_B64%"`,
       'if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
       '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
       "  exit /b",
@@ -681,7 +725,7 @@ export function Printer({
     link.click();
     link.remove();
     URL.revokeObjectURL(objectUrl);
-    setMessage("Đã tải epson-auto-print.bat (bản mới hỗ trợ tự đọc danh sách máy in Windows cho khách chọn).");
+    setMessage("Đã tải epson-auto-print.bat bản mới. Đóng cửa sổ cũ và mở lại bằng file này để tự quét máy in Windows.");
   }
 
   async function activate(force = false) {
@@ -1156,6 +1200,9 @@ export function Printer({
                     Tải file mở In Tự Động (.bat)
                   </button>
                 </div>
+                {bridgeFeedback && (
+                  <p className="kiosk-note" role="status"><strong>{bridgeFeedback}</strong></p>
+                )}
                 <p className="kiosk-note">
                   {bridgeActive
                     ? "Đã kết nối cầu nối Windows: tự đọc máy in thật và đồng bộ cho khách hàng chọn."

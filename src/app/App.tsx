@@ -24,6 +24,30 @@ function takePcName(): string {
 }
 const initialPcName = takePcName();
 
+function takeScannedPrinters(): void {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("printers")?.trim() ?? "";
+    if (!params.has("printers")) return;
+    params.delete("printers");
+    const query = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+    if (!raw) return;
+    const b64 = raw.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(raw.length / 4) * 4, "=");
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { printers?: unknown[] } | unknown[];
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.printers) ? parsed.printers : [];
+    if (list.length > 0) {
+      localStorage.setItem("etp:host_printers", JSON.stringify(list));
+    }
+  } catch {
+    // Ignore malformed printers query.
+  }
+}
+takeScannedPrinters();
+
 function savedRole(): UserRole | null {
   try {
     localStorage.removeItem("epson-temp-print:device");
