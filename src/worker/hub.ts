@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { getFileStorage } from "./file-storage";
 import { updateRotatingHostCode } from "./pair-codes";
 import { connectPostgres } from "./postgres";
-import { HOST_IDLE_ROTATE_SECONDS, MAX_CONNECTED_SENDERS, type Env, type HostPrinterOption, type PrinterHostRow } from "./types";
+import { HOST_IDLE_ROTATE_SECONDS, MAX_CONNECTED_SENDERS, type ConnectedSenderInfo, type Env, type HostPrinterOption, type PrinterHostRow } from "./types";
 
 export interface HubEvent {
   type: "job:queued" | "job:updated" | "job:purged" | "host:status" | "host:code-rotated" | "host:printers" | "senders:count";
@@ -14,6 +14,7 @@ export interface HubEvent {
   idleRotateAt?: number | null;
   reason?: string;
   count?: number;
+  senders?: ConnectedSenderInfo[];
   printers?: HostPrinterOption[];
 }
 
@@ -52,20 +53,41 @@ const IDLE_ROTATE_KEY = "idle:rotate";
 const HOST_PRINTERS_KEY = "host:printers";
 
 export class PrintHub extends DurableObject<Env> {
-  private countSenderDevices(exclude?: WebSocket): number {
-    const uniqueDevices = new Set<string>();
+  private collectConnectedSenders(exclude?: WebSocket): { count: number; senders: ConnectedSenderInfo[] } {
+    const byDevice = new Map<string, ConnectedSenderInfo>();
     let anonymousSockets = 0;
     for (const socket of this.ctx.getWebSockets("role:sender")) {
       if (socket === exclude) continue;
       const tags = this.ctx.getTags(socket);
       const deviceTag = tags.find((tag) => tag.startsWith("device:"));
-      if (deviceTag) {
-        uniqueDevices.add(deviceTag);
-      } else {
+      if (!deviceTag) {
         anonymousSockets += 1;
+        continue;
       }
+      const id = deviceTag.slice("device:".length);
+      let attached: Partial<ConnectedSenderInfo> | null = null;
+      try {
+        attached = socket.deserializeAttachment() as Partial<ConnectedSenderInfo> | null;
+      } catch {
+        attached = null;
+      }
+      const existing = byDevice.get(id);
+      const info: ConnectedSenderInfo = {
+        id,
+        label: typeof attached?.label === "string" && attached.label ? attached.label : existing?.label ?? id,
+        os: typeof attached?.os === "string" ? attached.os : existing?.os ?? null,
+        browser: typeof attached?.browser === "string" ? attached.browser : existing?.browser ?? null,
+        deviceType: attached?.deviceType ?? existing?.deviceType ?? "unknown",
+        connectedAt: typeof attached?.connectedAt === "number" ? attached.connectedAt : existing?.connectedAt ?? Math.floor(Date.now() / 1000),
+      };
+      byDevice.set(id, info);
     }
-    return uniqueDevices.size + anonymousSockets;
+    const senders = [...byDevice.values()].sort((a, b) => a.connectedAt - b.connectedAt);
+    return { count: byDevice.size + anonymousSockets, senders };
+  }
+
+  private countSenderDevices(exclude?: WebSocket): number {
+    return this.collectConnectedSenders(exclude).count;
   }
 
   private async openAlarmDatabase(): Promise<{
@@ -109,7 +131,7 @@ export class PrintHub extends DurableObject<Env> {
   }
 
   private async pushSenderCount(exclude?: WebSocket, overrideIdleRotateAt?: number | null): Promise<void> {
-    const count = this.countSenderDevices(exclude);
+    const { count, senders } = this.collectConnectedSenders(exclude);
     const idleRotateAt = overrideIdleRotateAt !== undefined
       ? overrideIdleRotateAt
       : count > 0
@@ -118,6 +140,7 @@ export class PrintHub extends DurableObject<Env> {
     this.broadcast("printer", undefined, {
       type: "senders:count",
       count,
+      senders,
       idleRotateAt,
     });
   }
@@ -184,6 +207,18 @@ export class PrintHub extends DurableObject<Env> {
       const pair = new WebSocketPair();
       const client = pair[0];
       const server = pair[1];
+      if (role === "sender" && deviceId) {
+        const rawType = url.searchParams.get("deviceType");
+        const deviceType = rawType === "desktop" || rawType === "mobile" || rawType === "tablet" ? rawType : "unknown";
+        server.serializeAttachment({
+          id: deviceId,
+          label: url.searchParams.get("label") ?? deviceId,
+          os: url.searchParams.get("os") || null,
+          browser: url.searchParams.get("browser") || null,
+          deviceType,
+          connectedAt: Math.floor(Date.now() / 1000),
+        } satisfies ConnectedSenderInfo);
+      }
       this.ctx.acceptWebSocket(server, tags);
       if (role === "printer") {
         const hostId = url.searchParams.get("hostId") ?? "";
@@ -203,10 +238,10 @@ export class PrintHub extends DurableObject<Env> {
           }
         }
         try {
-          const count = this.countSenderDevices();
+          const { count, senders } = this.collectConnectedSenders();
           const idleRotateAt = await this.getIdleRotateAt();
           const printers = (await this.ctx.storage.get<HostPrinterOption[]>(HOST_PRINTERS_KEY)) ?? [];
-          server.send(JSON.stringify({ type: "senders:count", count, idleRotateAt } satisfies HubEvent));
+          server.send(JSON.stringify({ type: "senders:count", count, senders, idleRotateAt } satisfies HubEvent));
           server.send(JSON.stringify({ type: "host:printers", printers } satisfies HubEvent));
         } catch {
           // Ignore send failure on newly opened socket.
@@ -226,12 +261,12 @@ export class PrintHub extends DurableObject<Env> {
     }
 
     if (request.method === "GET" && url.pathname === "/senders-count") {
-      const count = this.countSenderDevices();
+      const { count, senders } = this.collectConnectedSenders();
       const [idleRotateAt, printers] = await Promise.all([
         count > 0 ? Promise.resolve(null) : this.getIdleRotateAt(),
         this.ctx.storage.get<HostPrinterOption[]>(HOST_PRINTERS_KEY),
       ]);
-      return new Response(JSON.stringify({ count, idleRotateAt, printers: printers ?? [] }), {
+      return new Response(JSON.stringify({ count, senders, idleRotateAt, printers: printers ?? [] }), {
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -250,6 +285,7 @@ export class PrintHub extends DurableObject<Env> {
         this.broadcast("printer", undefined, {
           type: "senders:count",
           count: 0,
+          senders: [],
           idleRotateAt: payload.idleWatch?.rotateAt ?? null,
         });
       }

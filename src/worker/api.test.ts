@@ -823,4 +823,36 @@ describe("API trust boundaries", () => {
     const created = await submit.json();
     expect(created.data.job.printSettings.printerName).toBe("Canon LBP 2900");
   });
+
+  it("reports live connected sender details in POST /api/printer/sync", async () => {
+    const printer = await printerSession();
+    const sender = await senderSession();
+    await callApi("/api/me", {
+      method: "PATCH",
+      headers: { Cookie: sender },
+      body: JSON.stringify({ label: "Quay-Thu-Ngan" }),
+    });
+
+    const wsRes = await callApi(`/api/ws?role=sender&code=${printer.code}`, {
+      headers: { Cookie: sender, Upgrade: "websocket" },
+    });
+    expect(wsRes.status).toBe(101);
+    const ws = wsRes.webSocket!;
+    ws.accept();
+
+    const syncRes = await callApi("/api/printer/sync", {
+      method: "POST",
+      headers: { Cookie: printer.cookie },
+      body: JSON.stringify({ session_id: printer.sessionId }),
+    });
+    expect(syncRes.status).toBe(200);
+    const syncData = (await syncRes.json()).data as {
+      connectedSenders: number;
+      senders: Array<{ label: string; deviceType: string }>;
+    };
+    expect(syncData.connectedSenders).toBe(1);
+    expect(syncData.senders).toHaveLength(1);
+    expect(syncData.senders[0].label).toBe("Quay-Thu-Ngan");
+    ws.close();
+  });
 });

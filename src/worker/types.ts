@@ -53,6 +53,15 @@ export interface HostPrinterOption {
   status?: string | null;
 }
 
+export interface ConnectedSenderInfo {
+  id: string;
+  label: string;
+  os: string | null;
+  browser: string | null;
+  deviceType: "desktop" | "mobile" | "tablet" | "unknown";
+  connectedAt: number;
+}
+
 export interface PrinterHostRow {
   id: string;
   code: string;

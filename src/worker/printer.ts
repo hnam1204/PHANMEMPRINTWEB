@@ -6,7 +6,7 @@ import { authenticateDevice, isSupportedPrinter } from "./devices";
 import { findJob, deleteJobFile, publicJob, buildJobFileResponse, purgeExpiredJob } from "./jobs";
 import { generatePairCode, updateRotatingHostCode } from "./pair-codes";
 import { transitionJob } from "./state";
-import { HOST_IDLE_ROTATE_SECONDS, PRINTER_LEASE_SECONDS, type Env, type HostPrinterOption, type JobRow, type PrinterHostRow } from "./types";
+import { HOST_IDLE_ROTATE_SECONDS, PRINTER_LEASE_SECONDS, type ConnectedSenderInfo, type Env, type HostPrinterOption, type JobRow, type PrinterHostRow } from "./types";
 
 const SESSION_ID_PATTERN = /^[a-f0-9]{32,64}$/i;
 
@@ -245,20 +245,26 @@ export async function claimNextJob(
 export async function getHubSenderState(
   env: Env,
   hostId: string,
-): Promise<{ count: number; idleRotateAt: number | null; printers: HostPrinterOption[] }> {
-  if (!env.PRINT_HUB) return { count: 0, idleRotateAt: null, printers: [] };
+): Promise<{ count: number; senders: ConnectedSenderInfo[]; idleRotateAt: number | null; printers: HostPrinterOption[] }> {
+  if (!env.PRINT_HUB) return { count: 0, senders: [], idleRotateAt: null, printers: [] };
   try {
     const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(hostId));
     const response = await stub.fetch("https://hub.internal/senders-count");
-    if (!response.ok) return { count: 0, idleRotateAt: null, printers: [] };
-    const body = (await response.json()) as { count?: number; idleRotateAt?: number | null; printers?: HostPrinterOption[] };
+    if (!response.ok) return { count: 0, senders: [], idleRotateAt: null, printers: [] };
+    const body = (await response.json()) as {
+      count?: number;
+      senders?: ConnectedSenderInfo[];
+      idleRotateAt?: number | null;
+      printers?: HostPrinterOption[];
+    };
     return {
       count: typeof body.count === "number" && Number.isFinite(body.count) ? Math.max(0, body.count) : 0,
+      senders: Array.isArray(body.senders) ? body.senders : [],
       idleRotateAt: typeof body.idleRotateAt === "number" && Number.isFinite(body.idleRotateAt) ? body.idleRotateAt : null,
       printers: Array.isArray(body.printers) ? body.printers : [],
     };
   } catch {
-    return { count: 0, idleRotateAt: null, printers: [] };
+    return { count: 0, senders: [], idleRotateAt: null, printers: [] };
   }
 }
 
@@ -339,6 +345,26 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx
     ).bind(auth.hostId, now).all<JobRow>(),
     getHubSenderState(env, auth.hostId),
   ]);
+  let connectedSendersList = hubState.senders;
+  if (connectedSendersList.length > 0) {
+    const placeholders = connectedSendersList.map(() => "?").join(", ");
+    const liveDevices = await env.DB.prepare(
+      `SELECT id, label, os, browser, device_type FROM devices WHERE id IN (${placeholders})`,
+    ).bind(...connectedSendersList.map((s) => s.id)).all<{
+      id: string;
+      label: string;
+      os: string | null;
+      browser: string | null;
+      device_type: ConnectedSenderInfo["deviceType"];
+    }>();
+    const byId = new Map(liveDevices.results.map((d) => [d.id, d]));
+    connectedSendersList = connectedSendersList.map((item) => {
+      const fresh = byId.get(item.id);
+      return fresh
+        ? { ...item, label: fresh.label, os: fresh.os, browser: fresh.browser, deviceType: fresh.device_type }
+        : item;
+    });
+  }
   return {
     code: auth.code,
     hostName: auth.holderHost,
@@ -347,6 +373,7 @@ async function loadPrinterOverview(env: Env, auth: PrinterAuth, now: number, ctx
     attention: counts?.attention ?? 0,
     completedToday: counts?.completedToday ?? 0,
     connectedSenders: hubState.count,
+    senders: connectedSendersList,
     idleRotateAt: hubState.idleRotateAt,
     printers: hubState.printers,
     jobs: rows.results.map(publicJob),

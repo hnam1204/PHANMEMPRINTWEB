@@ -17,6 +17,15 @@ export interface HostPrinterOption {
   status?: string | null;
 }
 
+export interface ConnectedSenderInfo {
+  id: string;
+  label: string;
+  os: string | null;
+  browser: string | null;
+  deviceType: "desktop" | "mobile" | "tablet" | "unknown";
+  connectedAt: number;
+}
+
 export interface PrintSettings {
   printerName?: string;
   paperSize: "A3" | "A4" | "A5" | "Letter" | "Legal";

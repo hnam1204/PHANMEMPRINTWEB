@@ -88,7 +88,15 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
       .bind(code).first<{ id: string }>();
     if (!host) return errorResponse("HOST_NOT_FOUND", "Không tìm thấy máy chủ.", 404);
     const stub = env.PRINT_HUB.get(env.PRINT_HUB.idFromName(host.id));
-    return stub.fetch(new Request(`https://hub.internal/?role=sender&deviceId=${encodeURIComponent(device.id)}`, { headers: request.headers, method: "GET" }));
+    const hubParams = new URLSearchParams({
+      role: "sender",
+      deviceId: device.id,
+      label: device.label,
+      os: device.os ?? "",
+      browser: device.browser ?? "",
+      deviceType: device.deviceType,
+    });
+    return stub.fetch(new Request(`https://hub.internal/?${hubParams.toString()}`, { headers: request.headers, method: "GET" }));
   }
   if (url.pathname === "/api/health" && request.method === "GET") {
     return jsonResponse({ status: "ok" });

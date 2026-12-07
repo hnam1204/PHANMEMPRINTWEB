@@ -8,7 +8,7 @@ import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 import { copyText, printerSessionId, randomId } from "../device";
 import { useHubSocket } from "../realtime";
-import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, isNetworkError, remainingLabel, type HostPrinterOption, type Job, type PrintSettings } from "../types";
+import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, isNetworkError, remainingLabel, type ConnectedSenderInfo, type HostPrinterOption, type Job, type PrintSettings } from "../types";
 
 const LOCAL_BRIDGE_URL = "http://127.0.0.1:47123";
 
@@ -71,6 +71,7 @@ interface PrinterSyncResponse {
   attention: number;
   completedToday: number;
   connectedSenders: number;
+  senders?: ConnectedSenderInfo[];
   idleRotateAt?: number | null;
   printers?: HostPrinterOption[];
   jobs: Job[];
@@ -116,6 +117,7 @@ export function Printer({
   const [nowTick, setNowTick] = useState(() => Math.floor(Date.now() / 1000));
   const [overview, setOverview] = useState<PrinterSyncResponse | null>(null);
   const [connectedSenders, setConnectedSenders] = useState(0);
+  const [senderList, setSenderList] = useState<ConnectedSenderInfo[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [jobFilter, setJobFilter] = useState<PrinterJobFilter>("active");
   const [previewJob, setPreviewJob] = useState<Job | null>(null);
@@ -170,6 +172,7 @@ export function Printer({
         const data = response.data;
         setOverview(data);
         if (typeof data.connectedSenders === "number") setConnectedSenders(data.connectedSenders);
+        if (Array.isArray(data.senders)) setSenderList(data.senders);
         if (data.idleRotateAt !== undefined) setIdleRotateAt(data.idleRotateAt ?? null);
         if (Array.isArray(data.printers) && data.printers.length > 0 && printersRef.current.length === 0) {
           setPrinters(data.printers);
@@ -212,12 +215,14 @@ export function Printer({
         void syncQueue();
       } else if (event.type === "senders:count" && typeof event.count === "number") {
         setConnectedSenders(event.count);
+        if (Array.isArray(event.senders)) setSenderList(event.senders);
         if (event.idleRotateAt !== undefined) {
           setIdleRotateAt(event.count > 0 ? null : event.idleRotateAt ?? null);
         }
       } else if (event.type === "host:code-rotated" && event.code) {
         setHostCode(event.code);
         setConnectedSenders(0);
+        setSenderList([]);
         setIdleRotateAt(event.idleRotateAt ?? Math.floor(Date.now() / 1000) + 600);
         setMessage("Chưa có máy con kết nối sau 10 phút — đã tự đổi sang mã mới để bảo mật.");
         void syncQueue();
@@ -1115,6 +1120,36 @@ export function Printer({
               <div className="stat-item"><span>Hoàn thành hôm nay</span><strong>{overview?.completedToday ?? 0}</strong></div>
               <div className="stat-item"><span>Cần kiểm tra</span><strong className={overview?.attention ? "stat-warning" : ""}>{overview?.attention ?? 0}</strong></div>
               <div className="stat-item"><span>Thiết bị đã kết nối</span><strong>{connectedSenders} / 9</strong></div>
+            </section>
+
+            <section className="panel connected-senders-panel" aria-labelledby="connected-senders-heading">
+              <div className="panel-heading">
+                <h2 id="connected-senders-heading">Máy con đang kết nối ({connectedSenders} / 9)</h2>
+                <span className="ctrlp-summary-tag">{connectedSenders > 0 ? "Đang trực tuyến" : "Trống"}</span>
+              </div>
+              {senderList.length > 0 ? (
+                <ul className="connected-sender-grid" aria-label="Danh sách máy con đang kết nối">
+                  {senderList.map((sender) => {
+                    const meta = [sender.os, sender.browser].filter(Boolean).join(" · ")
+                      || (sender.deviceType === "mobile" ? "Điện thoại" : sender.deviceType === "tablet" ? "Máy tính bảng" : "Máy tính");
+                    return (
+                      <li key={sender.id} className="connected-sender-chip">
+                        <span className="connection-dot" aria-hidden="true" />
+                        <div className="connected-sender-info">
+                          <strong>{sender.label}</strong>
+                          <span>{meta} · từ {formatTime(sender.connectedAt)}</span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="connected-senders-empty">
+                  {connectedSenders > 0
+                    ? `Đang có ${connectedSenders} máy con kết nối (đang đồng bộ tên thiết bị…).`
+                    : "Chưa có máy con nào mở trang gửi."}
+                </p>
+              )}
             </section>
 
             <section className="panel printer-log" aria-labelledby="printer-jobs-heading">
