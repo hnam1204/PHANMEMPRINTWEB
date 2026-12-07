@@ -245,7 +245,7 @@ export async function getCurrentDevice(request: Request, env: Env, now = Math.fl
       deviceType: device.deviceType,
       printerPaired: device.printerPaired,
     },
-    isAdmin: !isAccessConfigured(env) || isAdminEmail(env, await authenticatedAccessEmail(request, env)),
+    isAdmin: isAccessConfigured(env) && isAdminEmail(env, await authenticatedAccessEmail(request, env)),
     inApp: headerInfo.in_app,
     printerSupported: isSupportedPrinter(device),
   });

@@ -122,7 +122,9 @@ export async function authenticatedAccessEmail(request: Request, env: Env, now =
 }
 
 export async function requireAdmin(request: Request, env: Env): Promise<string | Response> {
-  if (!isAccessConfigured(env)) return "host";
+  if (!isAccessConfigured(env)) {
+    return errorResponse("FORBIDDEN", "Bạn không có quyền quản trị thiết bị.", 403);
+  }
   const email = await authenticatedAccessEmail(request, env);
   if (email && isAdminEmail(env, email)) return email;
   return errorResponse("FORBIDDEN", "Bạn không có quyền quản trị thiết bị.", 403);
