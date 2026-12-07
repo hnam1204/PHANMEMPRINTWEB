@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { jobOutcomeNotice, sendDesktopNotification } from "./notifications";
+import { jobOutcomeNotice, sendDesktopNotification, senderConnectNotice } from "./notifications";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -39,5 +39,21 @@ describe("sender outcome notifications", () => {
     expect(instances).toHaveLength(1);
     expect(instances[0].title).toBe("Done");
     expect(instances[0].options.tag).toBe("t2");
+  });
+
+  it("builds notifications when single or multiple client devices connect to the host", () => {
+    expect(senderConnectNotice([])).toBeNull();
+    expect(senderConnectNotice([
+      { id: "d1", label: "Quay-Thu-Ngan", os: "Windows", browser: "Chrome", deviceType: "desktop", connectedAt: 1000 },
+    ])).toEqual({
+      tone: "success",
+      title: "Máy con mới kết nối",
+      text: 'Máy con "Quay-Thu-Ngan" (Windows · Chrome) vừa kết nối vào máy chủ.',
+      tag: "etp-sender-d1",
+    });
+    expect(senderConnectNotice([
+      { id: "d1", label: "Quay-1", os: "Windows", browser: "Chrome", deviceType: "desktop", connectedAt: 1000 },
+      { id: "d2", label: "Ke-Toan", os: "iOS", browser: "Safari", deviceType: "mobile", connectedAt: 1001 },
+    ])?.text).toContain("2 máy con mới vừa kết nối: Quay-1, Ke-Toan");
   });
 });

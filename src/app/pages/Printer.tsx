@@ -8,6 +8,7 @@ import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 import { copyText, printerSessionId, randomId } from "../device";
 import { useHubSocket } from "../realtime";
+import { ensureNotificationPermission, formatSenderDeviceMeta, sendDesktopNotification, senderConnectNotice, supportsBrowserNotifications } from "../notifications";
 import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, isNetworkError, remainingLabel, type ConnectedSenderInfo, type HostPrinterOption, type Job, type PrintSettings } from "../types";
 
 const LOCAL_BRIDGE_URL = "http://127.0.0.1:47123";
@@ -125,6 +126,7 @@ export function Printer({
   const [documentLoaded, setDocumentLoaded] = useState(false);
   const [autoPrint, setAutoPrint] = useState(() => readBoolPref("etp:auto_print", true));
   const [autoAdvance, setAutoAdvance] = useState(() => readBoolPref("etp:auto_advance", isStandaloneMode()));
+  const [notifyOnConnect, setNotifyOnConnect] = useState(() => readBoolPref("etp:host_notify", true));
   const [printers, setPrinters] = useState<HostPrinterOption[]>(readStoredPrinters);
   const [printerDraft, setPrinterDraft] = useState("");
   const [bridgeActive, setBridgeActive] = useState(false);
@@ -153,11 +155,32 @@ export function Printer({
   const hostCodeRef = useRef("");
   const printersRef = useRef<HostPrinterOption[]>(printers);
   const bridgeActiveRef = useRef(false);
+  const knownSendersRef = useRef<Set<string> | null>(null);
+  const notifyOnConnectRef = useRef(notifyOnConnect);
   readyRef.current = ready;
   hostCodeRef.current = hostCode;
   printersRef.current = printers;
   bridgeActiveRef.current = bridgeActive;
+  notifyOnConnectRef.current = notifyOnConnect;
   const tabChannelRef = useRef<BroadcastChannel | null>(null);
+
+  const applySenderSnapshot = useCallback((nextSenders: ConnectedSenderInfo[]) => {
+    setSenderList(nextSenders);
+    const nextIds = new Set(nextSenders.map((item) => item.id));
+    if (knownSendersRef.current === null) {
+      knownSendersRef.current = nextIds;
+      return;
+    }
+    const joined = nextSenders.filter((item) => !knownSendersRef.current!.has(item.id));
+    knownSendersRef.current = nextIds;
+    const notice = senderConnectNotice(joined);
+    if (notice) {
+      setMessage(notice.text);
+      if (notifyOnConnectRef.current) {
+        sendDesktopNotification(notice);
+      }
+    }
+  }, []);
 
   const syncQueue = useCallback(async () => {
     if (pollLock.current) {
@@ -172,7 +195,7 @@ export function Printer({
         const data = response.data;
         setOverview(data);
         if (typeof data.connectedSenders === "number") setConnectedSenders(data.connectedSenders);
-        if (Array.isArray(data.senders)) setSenderList(data.senders);
+        if (Array.isArray(data.senders)) applySenderSnapshot(data.senders);
         if (data.idleRotateAt !== undefined) setIdleRotateAt(data.idleRotateAt ?? null);
         if (Array.isArray(data.printers) && data.printers.length > 0 && printersRef.current.length === 0) {
           setPrinters(data.printers);
@@ -206,7 +229,7 @@ export function Printer({
     } finally {
       pollLock.current = false;
     }
-  }, [onRefreshDevice]);
+  }, [onRefreshDevice, applySenderSnapshot]);
 
   const wsConnected = useHubSocket(
     ready ? `/api/ws?role=printer&session_id=${encodeURIComponent(printerSessionId)}` : null,
@@ -215,14 +238,15 @@ export function Printer({
         void syncQueue();
       } else if (event.type === "senders:count" && typeof event.count === "number") {
         setConnectedSenders(event.count);
-        if (Array.isArray(event.senders)) setSenderList(event.senders);
+        if (Array.isArray(event.senders)) applySenderSnapshot(event.senders);
+        else if (event.count === 0) applySenderSnapshot([]);
         if (event.idleRotateAt !== undefined) {
           setIdleRotateAt(event.count > 0 ? null : event.idleRotateAt ?? null);
         }
       } else if (event.type === "host:code-rotated" && event.code) {
         setHostCode(event.code);
         setConnectedSenders(0);
-        setSenderList([]);
+        applySenderSnapshot([]);
         setIdleRotateAt(event.idleRotateAt ?? Math.floor(Date.now() / 1000) + 600);
         setMessage("Chưa có máy con kết nối sau 10 phút — đã tự đổi sang mã mới để bảo mật.");
         void syncQueue();
@@ -248,7 +272,7 @@ export function Printer({
         });
         void syncQueue();
       }
-    }, [syncQueue]),
+    }, [syncQueue, applySenderSnapshot]),
   );
 
   useEffect(() => {
@@ -510,6 +534,26 @@ export function Printer({
   function toggleAutoAdvance(next: boolean) {
     setAutoAdvance(next);
     try { localStorage.setItem("etp:auto_advance", next ? "1" : "0"); } catch { /* Optional storage. */ }
+  }
+
+  async function toggleConnectNotify() {
+    setError("");
+    if (notifyOnConnect && (!supportsBrowserNotifications() || Notification.permission !== "default")) {
+      setNotifyOnConnect(false);
+      try { localStorage.setItem("etp:host_notify", "0"); } catch { /* Optional storage. */ }
+      setMessage("Đã tắt thông báo desktop khi có máy con kết nối.");
+      return;
+    }
+    const perm = await ensureNotificationPermission();
+    setNotifyOnConnect(true);
+    try { localStorage.setItem("etp:host_notify", "1"); } catch { /* Optional storage. */ }
+    if (perm === "denied") {
+      setError("Trình duyệt đang chặn thông báo desktop. Hệ thống vẫn hiện thông báo ngay trong trang.");
+    } else if (perm === "granted") {
+      setMessage("Đã bật thông báo ngay khi có máy con kết nối vào máy chủ.");
+    } else {
+      setMessage("Đã bật thông báo trong trang khi có máy con kết nối.");
+    }
   }
 
   const pushHostPrinters = useCallback(async (nextList: HostPrinterOption[]) => {
@@ -1123,25 +1167,32 @@ export function Printer({
             </section>
 
             <section className="panel connected-senders-panel" aria-labelledby="connected-senders-heading">
-              <div className="panel-heading">
+              <div className="panel-heading panel-heading-wrap">
                 <h2 id="connected-senders-heading">Máy con đang kết nối ({connectedSenders} / 9)</h2>
-                <span className="ctrlp-summary-tag">{connectedSenders > 0 ? "Đang trực tuyến" : "Trống"}</span>
+                <div className="printer-heading-right">
+                  <button
+                    type="button"
+                    className={`button button-small auto-mode-btn${notifyOnConnect ? " is-on" : ""}`}
+                    aria-pressed={notifyOnConnect}
+                    onClick={() => void toggleConnectNotify()}
+                  >
+                    <span className="connection-dot" aria-hidden="true" />
+                    {notifyOnConnect ? "Thông báo vào: BẬT" : "Thông báo vào: TẮT"}
+                  </button>
+                  <span className="ctrlp-summary-tag">{connectedSenders > 0 ? "Đang trực tuyến" : "Trống"}</span>
+                </div>
               </div>
               {senderList.length > 0 ? (
                 <ul className="connected-sender-grid" aria-label="Danh sách máy con đang kết nối">
-                  {senderList.map((sender) => {
-                    const meta = [sender.os, sender.browser].filter(Boolean).join(" · ")
-                      || (sender.deviceType === "mobile" ? "Điện thoại" : sender.deviceType === "tablet" ? "Máy tính bảng" : "Máy tính");
-                    return (
-                      <li key={sender.id} className="connected-sender-chip">
-                        <span className="connection-dot" aria-hidden="true" />
-                        <div className="connected-sender-info">
-                          <strong>{sender.label}</strong>
-                          <span>{meta} · từ {formatTime(sender.connectedAt)}</span>
-                        </div>
-                      </li>
-                    );
-                  })}
+                  {senderList.map((sender) => (
+                    <li key={sender.id} className="connected-sender-chip">
+                      <span className="connection-dot" aria-hidden="true" />
+                      <div className="connected-sender-info">
+                        <strong>{sender.label}</strong>
+                        <span>{formatSenderDeviceMeta(sender)} · từ {formatTime(sender.connectedAt)}</span>
+                      </div>
+                    </li>
+                  ))}
                 </ul>
               ) : (
                 <p className="connected-senders-empty">

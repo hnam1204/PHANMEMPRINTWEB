@@ -1487,6 +1487,11 @@ a { color: inherit; text-decoration: none; }
 .connected-senders-panel .panel-heading h2 {
   font-size: 0.98rem;
 }
+.connected-senders-panel .button-small {
+  min-height: 32px;
+  padding: 0.2rem 0.65rem;
+  font-size: 0.78rem;
+}
 .connected-sender-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));

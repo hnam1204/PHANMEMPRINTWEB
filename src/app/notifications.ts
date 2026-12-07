@@ -1,4 +1,4 @@
-import type { Job, JobStatus } from "./types";
+import type { ConnectedSenderInfo, Job, JobStatus } from "./types";
 
 export interface OutcomeNotice {
   tone: "success" | "warning" | "error";
@@ -55,6 +55,31 @@ export function jobOutcomeNotice(
     };
   }
   return null;
+}
+
+export function formatSenderDeviceMeta(sender: Pick<ConnectedSenderInfo, "os" | "browser" | "deviceType">): string {
+  return [sender.os, sender.browser].filter(Boolean).join(" · ")
+    || (sender.deviceType === "mobile" ? "Điện thoại" : sender.deviceType === "tablet" ? "Máy tính bảng" : "Máy tính");
+}
+
+export function senderConnectNotice(joined: ConnectedSenderInfo[]): OutcomeNotice | null {
+  if (joined.length === 0) return null;
+  if (joined.length === 1) {
+    const sender = joined[0];
+    const meta = formatSenderDeviceMeta(sender);
+    return {
+      tone: "success",
+      title: "Máy con mới kết nối",
+      text: `Máy con "${sender.label}" (${meta}) vừa kết nối vào máy chủ.`,
+      tag: `etp-sender-${sender.id}`,
+    };
+  }
+  return {
+    tone: "success",
+    title: "Có máy con mới kết nối",
+    text: `${joined.length} máy con mới vừa kết nối: ${joined.map((item) => item.label).join(", ")}.`,
+    tag: "etp-senders-join",
+  };
 }
 
 export function sendDesktopNotification(notice: Pick<OutcomeNotice, "title" | "text" | "tag">, force = false): boolean {
