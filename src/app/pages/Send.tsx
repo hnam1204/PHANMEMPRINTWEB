@@ -43,6 +43,7 @@ export function Send({
   const [hostCode, setHostCode] = useState(() => savedHostCode(initialHostCode));
   const [connectedHost, setConnectedHost] = useState<string | null>(null);
   const [printerReady, setPrinterReady] = useState(false);
+  const [statusLoading, setStatusLoading] = useState(false);
   const [hostPrinters, setHostPrinters] = useState<HostPrinterOption[]>([]);
   const [selectedPrinter, setSelectedPrinter] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -90,6 +91,9 @@ export function Send({
   }, [file]);
 
   const refresh = useCallback(async () => {
+    if (normalizedCode.length === 6 && hostSnapshotRef.current?.code !== normalizedCode) {
+      setStatusLoading(true);
+    }
     try {
       const jobsReq = apiRequest<{ data: { jobs: Job[] } }>("/api/jobs");
       const statusReq = normalizedCode.length === 6
@@ -129,6 +133,8 @@ export function Send({
       setError("");
     } catch (cause) {
       setError(errorMessage(cause));
+    } finally {
+      setStatusLoading(false);
     }
   }, [normalizedCode, notifyEnabled]);
 
@@ -334,11 +340,13 @@ export function Send({
 
   const statusLabel = normalizedCode.length < 6
     ? "Chưa nhập mã máy chủ"
-    : printerReady
-      ? `Trực tuyến: ${connectedHost ?? normalizedCode}`
-      : connectedHost
-        ? `Máy chủ ${connectedHost} đang ngoại tuyến`
-        : "Không tìm thấy mã máy chủ";
+    : statusLoading
+      ? "Đang kiểm tra kết nối…"
+      : printerReady
+        ? `Trực tuyến: ${connectedHost ?? normalizedCode}`
+        : connectedHost
+          ? `Máy chủ ${connectedHost} đang ngoại tuyến`
+          : "Không tìm thấy mã máy chủ";
 
   const sheetClass = [
     "ctrlp-sheet",
@@ -616,7 +624,7 @@ export function Send({
               {pending ? "Đang gửi…" : "Gửi in"}
             </button>
             <button className="button button-outline" type="button" disabled={!file || pending} onClick={() => setFile(null)}>
-              Huỷ tệp
+              Hủy tệp
             </button>
           </div>
           <p className="form-footnote">Tự động xóa sạch khỏi hệ thống sau 5 phút.</p>

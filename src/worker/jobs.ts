@@ -300,7 +300,7 @@ export async function createJob(
     return errorResponse("FILE_TOO_LARGE", "Tệp vượt quá giới hạn 20 MB.", 413);
   }
   if (!form) {
-    return errorResponse("INVALID_REQUEST", "Không đọc được biểu mẫu gửi tệp.", 400);
+    return errorResponse("INVALID_REQUEST", "Dữ liệu gửi lên không hợp lệ, vui lòng thử lại.", 400);
   }
   const options = parseOptions(form);
   if (!options || typeof form.fileName !== "string" || form.fileName.length > 512 || typeof form.fileBase64 !== "string") {
@@ -338,7 +338,7 @@ export async function createJob(
   const existing = await findIdempotentJob(env, sender.id, idempotencyKey);
   if (existing) {
     if (existing.payload_hash !== payloadHash) {
-      return errorResponse("IDEMPOTENCY_CONFLICT", "Mã gửi lặp đã được dùng cho nội dung khác.", 409);
+      return errorResponse("IDEMPOTENCY_CONFLICT", "Yêu cầu bị trùng mã với một tệp khác, vui lòng bấm gửi lại.", 409);
     }
     if (existing.expires_at <= now) return errorResponse("JOB_EXPIRED", "Tệp đã hết hạn sau 5 phút.", 410);
     return jsonResponse({ job: publicJob(existing) });

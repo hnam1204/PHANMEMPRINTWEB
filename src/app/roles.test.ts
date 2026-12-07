@@ -23,7 +23,7 @@ const me: Me = {
 
 describe("single-page role screens", () => {
   it.each([
-    { supported: true, disabled: false, text: "Kết nối máy in Epson" },
+    { supported: true, disabled: false, text: "Kết nối máy in, tự sinh mã để máy con nhập và gửi lệnh." },
     { supported: false, disabled: true, text: "Máy chủ cần mở trên trình duyệt máy tính." },
   ])("renders the host card for $text", ({ supported, disabled, text }) => {
     const html = renderToStaticMarkup(createElement(Role, { me: { ...me, printerSupported: supported }, previous: null, onSelect() {} }));

@@ -50,7 +50,7 @@ export function jobOutcomeNotice(
     return {
       tone: "warning",
       title: "Cần kiểm tra bản in",
-      text: `Lệnh "${job.fileName}" chưa xác nhận kết quả${hostSuffix}.`,
+      text: `Chưa rõ kết quả in tài liệu "${job.fileName}"${hostSuffix} — hãy kiểm tra lại.`,
       tag: `etp-job-${job.id}-uncertain`,
     };
   }

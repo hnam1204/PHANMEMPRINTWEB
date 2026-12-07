@@ -73,7 +73,7 @@ export function Role({
           <input type="radio" name="role" checked={role === "printer"} disabled={availability !== "available"} onChange={() => setRole("printer")} />
         </div>
         <h2>Máy chủ (Máy in)</h2>
-        <p>{availability === "available" ? "Kết nối máy in Epson, tự sinh mã để máy con nhập và gửi lệnh." : "Máy chủ cần mở trên trình duyệt máy tính."}</p>
+        <p>{availability === "available" ? "Kết nối máy in, tự sinh mã để máy con nhập và gửi lệnh." : "Máy chủ cần mở trên trình duyệt máy tính."}</p>
       </label>
     </div>
     <div className="role-actions">

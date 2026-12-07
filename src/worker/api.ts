@@ -173,7 +173,7 @@ export function validateApiRequest(request: Request): Response | null {
       return errorResponse("INVALID_ORIGIN", "Nguồn yêu cầu không hợp lệ.", 403);
     }
     if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
-      return errorResponse("INVALID_CONTENT_TYPE", "Yêu cầu phải dùng application/json.", 415);
+      return errorResponse("INVALID_CONTENT_TYPE", "Định dạng dữ liệu gửi lên không hợp lệ.", 415);
     }
   }
   return null;

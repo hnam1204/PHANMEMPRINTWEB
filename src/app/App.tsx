@@ -100,7 +100,7 @@ export function App() {
         await reload();
       } catch (cause) {
         if ((cause as ApiError).code === "NO_DEVICE") {
-          throw new Error("COOKIES_BLOCKED: Hãy bật cookie cho website rồi thử lại.");
+          throw new Error("Trình duyệt đang chặn cookie. Hãy bật cookie cho trang web này rồi thử lại.");
         }
         throw cause;
       }

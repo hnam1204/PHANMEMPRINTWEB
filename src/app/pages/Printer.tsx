@@ -1137,7 +1137,7 @@ export function Printer({
                     </div>
                     <div className="print-actions">
                       {printable ? (
-                        <button type="button" className="button button-primary" disabled={!documentLoaded || pending || (currentJob.status !== "CLAIMED" && currentJob.status !== "PRINTING")} onClick={() => void printCurrentDocument()}>Mở hộp thoại in Epson</button>
+                        <button type="button" className="button button-primary" disabled={!documentLoaded || pending || (currentJob.status !== "CLAIMED" && currentJob.status !== "PRINTING")} onClick={() => void printCurrentDocument()}>Mở hộp thoại in</button>
                       ) : (
                         <a className="button button-primary" href={downloadUrl} download={currentJob.fileName}>Tải tệp xuống</a>
                       )}
@@ -1150,7 +1150,7 @@ export function Printer({
                         ? "Sau khi tải tệp về và in xong trên máy tính, bấm Xác nhận đã in xong để xóa tệp và chuyển lệnh kế tiếp."
                         : standalone
                           ? "Chế độ App/Kiosk: tự in thẳng qua máy in mặc định Windows và chuyển lệnh tiếp theo."
-                          : "Tab thường luôn hiện hộp thoại xác nhận In của trình duyệt. Để tự động in 100% không cần bấm tay, đặt Epson làm máy in mặc định Windows và mở bằng file epson-auto-print.bat."}
+                          : "Tab thường luôn hiện hộp thoại xác nhận In của trình duyệt. Để tự động in 100% không cần bấm tay, đặt máy in làm mặc định trên Windows và mở bằng file epson-auto-print.bat."}
                     </p>
                   </>
                 );
