@@ -5,6 +5,7 @@ import { FileDrop } from "../components/FileDrop";
 import { JobPreviewModal } from "../components/JobPreviewModal";
 import { JobRow } from "../components/JobRow";
 import { useHubSocket } from "../realtime";
+import { ensureNotificationPermission, jobOutcomeNotice, sendDesktopNotification, supportsBrowserNotifications, type OutcomeNotice } from "../notifications";
 import { apiRequest, errorMessage, fileToBase64, formatBytes, type Job, type JobStatus, type PrintSettings } from "../types";
 import { isTouchAppleDevice, randomId, supportsInlinePdfIframe } from "../device";
 
@@ -66,7 +67,13 @@ export function Send({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [outcomeNotice, setOutcomeNotice] = useState<Pick<OutcomeNotice, "tone" | "text"> | null>(null);
+  const [notifyEnabled, setNotifyEnabled] = useState(() => {
+    try { return localStorage.getItem("etp:notify") !== "0"; } catch { return true; }
+  });
   const attempt = useRef<{ file: File; options: string; key: string } | null>(null);
+  const knownStatusesRef = useRef<Map<string, JobStatus> | null>(null);
+  const hostSnapshotRef = useRef<{ code: string; ready: boolean; host: string | null } | null>(null);
 
   const normalizedCode = normalizeHostInput(hostCode);
 
@@ -87,11 +94,30 @@ export function Send({
         ? apiRequest<{ data: { active: boolean; printer_host: string | null } }>(`/api/status?code=${encodeURIComponent(normalizedCode)}`)
         : Promise.resolve(null);
       const [jobResponse, statusResponse] = await Promise.all([jobsReq, statusReq]);
+      if (knownStatusesRef.current === null) {
+        const seeded = new Map<string, JobStatus>();
+        for (const item of jobResponse.data.jobs) seeded.set(item.id, item.status);
+        knownStatusesRef.current = seeded;
+      }
       setJobs(jobResponse.data.jobs);
       if (statusResponse) {
-        setPrinterReady(Boolean(statusResponse.data.active));
-        setConnectedHost(statusResponse.data.printer_host);
+        const nextReady = Boolean(statusResponse.data.active);
+        const nextHost = statusResponse.data.printer_host;
+        const prevHost = hostSnapshotRef.current;
+        if (prevHost && prevHost.code === normalizedCode && prevHost.ready && !nextReady) {
+          const text = nextHost
+            ? `Máy chủ ${nextHost} vừa ngừng hoạt động hoặc mất kết nối.`
+            : "Mã máy chủ hiện tại đã đổi hoặc hết hiệu lực. Hãy nhập mã mới trên màn hình Máy chủ.";
+          setOutcomeNotice({ tone: "warning", text });
+          if (notifyEnabled) {
+            sendDesktopNotification({ title: "Cập nhật từ máy chủ", text, tag: "etp-host-offline" });
+          }
+        }
+        hostSnapshotRef.current = { code: normalizedCode, ready: nextReady, host: nextHost };
+        setPrinterReady(nextReady);
+        setConnectedHost(nextHost);
       } else {
+        hostSnapshotRef.current = null;
         setPrinterReady(false);
         setConnectedHost(null);
       }
@@ -99,7 +125,7 @@ export function Send({
     } catch (cause) {
       setError(errorMessage(cause));
     }
-  }, [normalizedCode]);
+  }, [normalizedCode, notifyEnabled]);
 
   const wsConnected = useHubSocket(
     normalizedCode.length === 6 && printerReady ? `/api/ws?role=sender&code=${encodeURIComponent(normalizedCode)}` : null,
@@ -118,6 +144,9 @@ export function Send({
       } else if (event.type === "host:status") {
         setPrinterReady(Boolean(event.active));
         if (event.hostName) setConnectedHost(event.hostName);
+        if (event.active === false) {
+          void refresh();
+        }
       }
     }, [refresh]),
   );
@@ -139,6 +168,32 @@ export function Send({
   }, [message]);
 
   useEffect(() => {
+    if (!outcomeNotice) return;
+    const delay = outcomeNotice.tone === "success" ? 5000 : 9000;
+    const timer = window.setTimeout(() => setOutcomeNotice(null), delay);
+    return () => window.clearTimeout(timer);
+  }, [outcomeNotice]);
+
+  useEffect(() => {
+    const known = knownStatusesRef.current;
+    if (!known) return;
+    let latestNotice: OutcomeNotice | null = null;
+    for (const job of jobs) {
+      const prevStatus = known.get(job.id);
+      known.set(job.id, job.status);
+      const notice = jobOutcomeNotice(job, prevStatus, connectedHost);
+      if (notice) {
+        latestNotice = notice;
+        if (notifyEnabled) sendDesktopNotification(notice);
+      }
+    }
+    if (latestNotice) {
+      setMessage("");
+      setOutcomeNotice({ tone: latestNotice.tone, text: latestNotice.text });
+    }
+  }, [jobs, connectedHost, notifyEnabled]);
+
+  useEffect(() => {
     void refresh();
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     document.addEventListener("visibilitychange", onVisible);
@@ -149,11 +204,32 @@ export function Send({
 
   function onHostCodeChange(value: string) {
     const clean = normalizeHostInput(value);
+    hostSnapshotRef.current = null;
     setHostCode(clean);
     try {
       if (clean) localStorage.setItem("etp:host_code", clean);
       else localStorage.removeItem("etp:host_code");
     } catch { /* Optional preference storage. */ }
+  }
+
+  async function toggleNotifications() {
+    setError("");
+    if (notifyEnabled && (!supportsBrowserNotifications() || Notification.permission !== "default")) {
+      setNotifyEnabled(false);
+      try { localStorage.setItem("etp:notify", "0"); } catch { /* Optional preference storage. */ }
+      setMessage("Đã tắt thông báo trình duyệt. Trang vẫn hiện kết quả khi bạn mở xem.");
+      return;
+    }
+    const perm = await ensureNotificationPermission();
+    setNotifyEnabled(true);
+    try { localStorage.setItem("etp:notify", "1"); } catch { /* Optional preference storage. */ }
+    if (perm === "denied") {
+      setError("Trình duyệt đang chặn thông báo desktop (hãy bật lại ở biểu tượng ổ khóa thanh địa chỉ).");
+    } else if (perm === "granted") {
+      setMessage("Đã bật thông báo khi in xong hoặc lỗi in (ngay cả khi bạn chuyển tab).");
+    } else {
+      setMessage("Đã bật thông báo ngay trong trang.");
+    }
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -174,6 +250,10 @@ export function Send({
     setPending(true);
     setError("");
     setMessage("");
+    setOutcomeNotice(null);
+    if (notifyEnabled && supportsBrowserNotifications() && Notification.permission === "default") {
+      void ensureNotificationPermission();
+    }
     try {
       if (file.size > 20 * 1024 * 1024) throw new Error("Tệp vượt quá giới hạn 20 MB.");
       const base64 = await fileToBase64(file);
@@ -265,6 +345,15 @@ export function Send({
           </div>
         </div>
         <div className="role-topbar-actions">
+          <button
+            type="button"
+            className={`button button-small auto-mode-btn${notifyEnabled ? " is-on" : ""}`}
+            aria-pressed={notifyEnabled}
+            onClick={() => void toggleNotifications()}
+          >
+            <span className="connection-dot" aria-hidden="true" />
+            {notifyEnabled ? "Thông báo: BẬT" : "Thông báo: TẮT"}
+          </button>
           <span className={`connection-pill${printerReady ? " is-ready" : ""}`}>
             <span className="connection-dot" aria-hidden="true" />
             {statusLabel}
@@ -274,6 +363,12 @@ export function Send({
       </header>
 
       {error && <p className="notice notice-error" role="alert">{error}</p>}
+      {outcomeNotice && (
+        <div className={`notice notice-${outcomeNotice.tone}`} role={outcomeNotice.tone === "error" ? "alert" : "status"}>
+          <span>{outcomeNotice.text}</span>
+          <button type="button" className="button button-small button-subtle" onClick={() => setOutcomeNotice(null)}>Đóng</button>
+        </div>
+      )}
       {message && <p className="notice notice-success" role="status">{message}</p>}
 
       <section className="panel host-code-banner sender-connect-banner" aria-label="Mã kết nối máy chủ">
