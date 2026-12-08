@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { jobOutcomeNotice, sendDesktopNotification, senderConnectNotice } from "./notifications";
+import { jobOutcomeNotice, jobQueuedNotice, sendDesktopNotification, senderConnectNotice } from "./notifications";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -55,5 +55,38 @@ describe("sender outcome notifications", () => {
       { id: "d1", label: "Quay-1", os: "Windows", browser: "Chrome", deviceType: "desktop", connectedAt: 1000 },
       { id: "d2", label: "Ke-Toan", os: "iOS", browser: "Safari", deviceType: "mobile", connectedAt: 1001 },
     ])?.text).toContain("2 máy con mới vừa kết nối: Quay-1, Ke-Toan");
+  });
+
+  it("builds notices when client devices enqueue single or multiple new print jobs", () => {
+    expect(jobQueuedNotice([])).toBeNull();
+    expect(jobQueuedNotice([
+      {
+        id: "j1",
+        fileName: "hop-dong.pdf",
+        copies: 2,
+        paperSize: "A4",
+        printSettings: {
+          printerName: "EPSON L3210",
+          paperSize: "A4",
+          pageRange: "all",
+          pageRangeText: "",
+          pagesPerSheet: 1,
+          margin: "default",
+          marginMm: 10,
+          scaleMode: "default",
+          scalePercent: 100,
+          duplex: "one-sided",
+        },
+      },
+    ])).toEqual({
+      tone: "success",
+      title: "Có tài liệu mới cần in",
+      text: '"hop-dong.pdf" (2 bản · A4 · EPSON L3210).',
+      tag: "etp-job-j1-queued",
+    });
+    expect(jobQueuedNotice([
+      { id: "a", fileName: "1.pdf", copies: 1, paperSize: "A4" },
+      { id: "b", fileName: "2.docx", copies: 1, paperSize: "A4" },
+    ])?.text).toContain("2 tài liệu mới: 1.pdf, 2.docx");
   });
 });

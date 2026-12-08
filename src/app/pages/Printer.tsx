@@ -8,7 +8,7 @@ import { JobRow } from "../components/JobRow";
 import { StatusBadge } from "../components/StatusBadge";
 import { copyText, printerSessionId, randomId } from "../device";
 import { useHubSocket } from "../realtime";
-import { ensureNotificationPermission, formatSenderDeviceMeta, sendDesktopNotification, senderConnectNotice, supportsBrowserNotifications } from "../notifications";
+import { ensureNotificationPermission, formatSenderDeviceMeta, jobQueuedNotice, sendDesktopNotification, senderConnectNotice, supportsBrowserNotifications, type OutcomeNotice } from "../notifications";
 import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime, isNetworkError, remainingLabel, type ConnectedSenderInfo, type HostPrinterOption, type Job, type PrintSettings } from "../types";
 
 const LOCAL_BRIDGE_URL = "http://127.0.0.1:47123";
@@ -70,6 +70,27 @@ async function selectLocalBridgePrinter(name: string): Promise<boolean> {
   }
 }
 
+async function sendLocalBridgeNotification(title: string, text: string): Promise<boolean> {
+  const token = getBridgeToken();
+  if (!token) return false;
+  try {
+    const res = await fetch(`${LOCAL_BRIDGE_URL}/notify`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Bridge-Token": token,
+      },
+      body: JSON.stringify({ title, text }),
+      signal: AbortSignal.timeout(1200),
+    });
+    if (!res.ok) return false;
+    const body = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+    return body?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
 function hasCustomDriverOptions(job: Job): boolean {
   const s = job.printSettings;
   if (job.copies > 1 || job.orientation !== "PORTRAIT") return true;
@@ -108,6 +129,13 @@ interface PrinterSyncResponse {
   printers?: HostPrinterOption[];
   jobs: Job[];
   claimedJob: Job | null;
+}
+
+interface FloatingToast {
+  id: string;
+  tone: OutcomeNotice["tone"];
+  title: string;
+  text: string;
 }
 
 type PrinterJobFilter = "active" | "all";
@@ -167,6 +195,7 @@ export function Printer({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [toasts, setToasts] = useState<FloatingToast[]>([]);
   const [directOpen, setDirectOpen] = useState(false);
   const [directFile, setDirectFile] = useState<File | null>(null);
   const [directPrinterName, setDirectPrinterName] = useState("");
@@ -187,6 +216,8 @@ export function Printer({
   const printersRef = useRef<HostPrinterOption[]>(printers);
   const bridgeActiveRef = useRef(false);
   const knownSendersRef = useRef<Set<string> | null>(null);
+  const knownJobIdsRef = useRef<Set<string> | null>(null);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
   const notifyOnConnectRef = useRef(notifyOnConnect);
   readyRef.current = ready;
   hostCodeRef.current = hostCode;
@@ -194,6 +225,35 @@ export function Printer({
   bridgeActiveRef.current = bridgeActive;
   notifyOnConnectRef.current = notifyOnConnect;
   const tabChannelRef = useRef<BroadcastChannel | null>(null);
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushCornerToast = useCallback((notice: OutcomeNotice, dispatchOs = true) => {
+    const existingTimer = toastTimersRef.current.get(notice.tag);
+    if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+    setToasts((prev) => [
+      ...prev.filter((item) => item.id !== notice.tag).slice(-3),
+      { id: notice.tag, tone: notice.tone, title: notice.title, text: notice.text },
+    ]);
+    const timer = window.setTimeout(() => dismissToast(notice.tag), 6500);
+    toastTimersRef.current.set(notice.tag, timer);
+    if (dispatchOs) {
+      sendDesktopNotification(notice, true);
+      void sendLocalBridgeNotification(notice.title, notice.text);
+    }
+  }, [dismissToast]);
+
+  useEffect(() => () => {
+    for (const timer of toastTimersRef.current.values()) window.clearTimeout(timer);
+    toastTimersRef.current.clear();
+  }, []);
 
   const applySenderSnapshot = useCallback((nextSenders: ConnectedSenderInfo[]) => {
     setSenderList(nextSenders);
@@ -208,10 +268,10 @@ export function Printer({
     if (notice) {
       setMessage(notice.text);
       if (notifyOnConnectRef.current) {
-        sendDesktopNotification(notice);
+        pushCornerToast(notice);
       }
     }
-  }, []);
+  }, [pushCornerToast]);
 
   const syncQueue = useCallback(async () => {
     if (pollLock.current) {
@@ -225,6 +285,21 @@ export function Printer({
         const response = await apiRequest<{ data: PrinterSyncResponse }>("/api/printer/sync", { method: "POST" });
         const data = response.data;
         setOverview(data);
+        const currentIds = new Set(data.jobs.map((job) => job.id));
+        if (data.claimedJob?.id) currentIds.add(data.claimedJob.id);
+        if (knownJobIdsRef.current === null) {
+          knownJobIdsRef.current = currentIds;
+        } else {
+          const incoming = data.jobs.filter((job) => !TERMINAL_STATUSES.has(job.status) && !knownJobIdsRef.current!.has(job.id));
+          for (const id of currentIds) knownJobIdsRef.current.add(id);
+          const jobNotice = jobQueuedNotice(incoming);
+          if (jobNotice) {
+            setMessage(jobNotice.text);
+            if (notifyOnConnectRef.current) {
+              pushCornerToast(jobNotice);
+            }
+          }
+        }
         if (typeof data.connectedSenders === "number") setConnectedSenders(data.connectedSenders);
         if (Array.isArray(data.senders)) applySenderSnapshot(data.senders);
         if (data.idleRotateAt !== undefined) setIdleRotateAt(data.idleRotateAt ?? null);
@@ -260,7 +335,7 @@ export function Printer({
     } finally {
       pollLock.current = false;
     }
-  }, [onRefreshDevice, applySenderSnapshot]);
+  }, [onRefreshDevice, applySenderSnapshot, pushCornerToast]);
 
   const wsConnected = useHubSocket(
     ready ? `/api/ws?role=printer&session_id=${encodeURIComponent(printerSessionId)}` : null,
@@ -594,11 +669,31 @@ export function Printer({
     setNotifyOnConnect(true);
     try { localStorage.setItem("etp:host_notify", "1"); } catch { /* Optional storage. */ }
     if (perm === "denied") {
-      setError("Trình duyệt đang chặn thông báo desktop. Hệ thống vẫn hiện thông báo ngay trong trang.");
+      setError("Trình duyệt đang chặn thông báo desktop. Hệ thống vẫn hiện thông báo góc màn hình trong trang.");
+      pushCornerToast({
+        tone: "warning",
+        title: "Thông báo góc màn hình đã bật",
+        text: "Sẽ hiện thông báo nổi tại góc màn hình khi máy con kết nối hoặc gửi tài liệu.",
+        tag: "etp-notify-enabled",
+      }, false);
     } else if (perm === "granted") {
-      setMessage("Đã bật thông báo ngay khi có máy con kết nối vào máy chủ.");
+      const text = "Đã bật thông báo Windows & góc màn hình khi máy con kết nối hoặc gửi tài liệu.";
+      setMessage(text);
+      pushCornerToast({
+        tone: "success",
+        title: "Thông báo máy chủ đã bật",
+        text,
+        tag: "etp-notify-enabled",
+      });
     } else {
-      setMessage("Đã bật thông báo trong trang khi có máy con kết nối.");
+      const text = "Đã bật thông báo góc màn hình khi máy con kết nối hoặc gửi tài liệu.";
+      setMessage(text);
+      pushCornerToast({
+        tone: "success",
+        title: "Thông báo máy chủ đã bật",
+        text,
+        tag: "etp-notify-enabled",
+      }, false);
     }
   }
 
@@ -709,8 +804,16 @@ export function Printer({
       "$prefBase = Join-Path $env:LocalAppData 'NHN-Print-Kiosk'",
       "$prefDir = Join-Path $prefBase 'Default'",
       "New-Item -ItemType Directory -Force -Path $prefDir | Out-Null",
+      "try { Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort 47123 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { if ($_.OwningProcess -and $_.OwningProcess -ne $PID) { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue } } } catch {}",
       "$token = [Guid]::NewGuid().ToString('N')",
       "[System.IO.File]::WriteAllText((Join-Path $prefBase 'bridge.token'), $token, [System.Text.Encoding]::ASCII)",
+      "$prefFile = Join-Path $prefDir 'Preferences'",
+      "$prefs = if (Test-Path $prefFile) { try { Get-Content $prefFile -Raw | ConvertFrom-Json } catch { [pscustomobject]@{} } } else { [pscustomobject]@{} }",
+      "if (-not $prefs.profile) { $prefs | Add-Member -NotePropertyName profile -NotePropertyValue ([pscustomobject]@{}) -Force }",
+      "if (-not $prefs.profile.content_settings) { $prefs.profile | Add-Member -NotePropertyName content_settings -NotePropertyValue ([pscustomobject]@{}) -Force }",
+      "if (-not $prefs.profile.content_settings.exceptions) { $prefs.profile.content_settings | Add-Member -NotePropertyName exceptions -NotePropertyValue ([pscustomobject]@{}) -Force }",
+      "if (-not $prefs.profile.content_settings.exceptions.notifications) { $prefs.profile.content_settings.exceptions | Add-Member -NotePropertyName notifications -NotePropertyValue ([pscustomobject]@{}) -Force }",
+      `$prefs.profile.content_settings.exceptions.notifications | Add-Member -NotePropertyName '${allowedOrigin.replace(/'/g, "''")},*' -NotePropertyValue ([pscustomobject]@{ setting = 1 }) -Force`,
       "$raw = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit|Send To OneNote' })",
       "$list = @($raw | ForEach-Object { @{ name = [string]$_.Name; isDefault = [bool]$_.Default; status = if ($_.WorkOffline) { 'Ngoại tuyến' } else { 'Sẵn sàng' } } })",
       "$json = (@{ printers = $list } | ConvertTo-Json -Compress -Depth 4)",
@@ -721,14 +824,12 @@ export function Printer({
       "  if (-not $pick) { $pick = ($raw | Where-Object { $_.Default } | Select-Object -First 1) }",
       "  if (-not $pick) { $pick = $raw[0] }",
       "  if (-not $pick.Default) { try { (New-Object -ComObject WScript.Network).SetDefaultPrinter($pick.Name) } catch {} }",
-      "  $prefFile = Join-Path $prefDir 'Preferences'",
-      "  $prefs = if (Test-Path $prefFile) { try { Get-Content $prefFile -Raw | ConvertFrom-Json } catch { [pscustomobject]@{} } } else { [pscustomobject]@{} }",
       "  $sticky = (@{ version = 2; recentDestinations = @(); isHeaderFooterEnabled = $false; isCssBackgroundEnabled = $true } | ConvertTo-Json -Compress -Depth 6)",
       "  if (-not $prefs.printing) { $prefs | Add-Member -NotePropertyName printing -NotePropertyValue ([pscustomobject]@{}) -Force }",
       "  $prefs.printing | Add-Member -NotePropertyName print_preview_sticky_settings -NotePropertyValue ([pscustomobject]@{ appState = $sticky }) -Force",
-      "  [System.IO.File]::WriteAllText($prefFile, ($prefs | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))",
       "  Write-Host ('May in mac dinh: ' + $pick.Name)",
       "} else { Write-Host 'Chua tim thay may in vat ly tren Windows.' }",
+      "[System.IO.File]::WriteAllText($prefFile, ($prefs | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))",
     ].join("\r\n");
     const psBridge = [
       `$allowedOrigin = '${allowedOrigin.replace(/'/g, "''")}'`,
@@ -781,6 +882,26 @@ export function Printer({
       "        if ($match) { try { (New-Object -ComObject WScript.Network).SetDefaultPrinter($match.Name); $ok = $true } catch {} }",
       "      }",
       "      if ($ok) { Send-Json $res 200 @{ ok = $true } } else { Send-Json $res 422 @{ ok = $false; error = 'printer_not_found' } }",
+      "      continue",
+      "    }",
+      "    if ($req.HttpMethod -eq 'POST' -and $req.Url.AbsolutePath -eq '/notify') {",
+      "      $reader = [System.IO.StreamReader]::new($req.InputStream, [System.Text.Encoding]::UTF8)",
+      "      $bodyText = $reader.ReadToEnd(); $reader.Close()",
+      "      $title = 'Epson Temp Print'; $text = ''",
+      "      try { $p = $bodyText | ConvertFrom-Json; if ($p.title) { $title = [string]$p.title }; if ($p.text) { $text = [string]$p.text } } catch {}",
+      "      $ok = $false",
+      "      try {",
+      "        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+      "        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
+      "        $t = [System.Security.SecurityElement]::Escape($title)",
+      "        $b = [System.Security.SecurityElement]::Escape($text)",
+      "        $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()",
+      '        $xml.LoadXml("<toast><visual><binding template=\'ToastText02\'><text id=\'1\'>$t</text><text id=\'2\'>$b</text></binding></visual></toast>")',
+      "        $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)",
+      "        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)",
+      "        $ok = $true",
+      "      } catch {}",
+      "      Send-Json $res 200 @{ ok = $ok }",
       "      continue",
       "    }",
       "    Send-Json $res 404 @{ error = 'not_found' }",
@@ -955,7 +1076,7 @@ export function Printer({
         scalePercent: 100,
         duplex: directDuplex,
       };
-      await apiRequest("/api/jobs", {
+      const created = await apiRequest<{ data: { job: { id: string } } }>("/api/jobs", {
         method: "POST",
         headers: { "Idempotency-Key": randomId() },
         body: JSON.stringify({
@@ -969,6 +1090,7 @@ export function Printer({
           printSettings,
         }),
       });
+      if (created?.data?.job?.id) knownJobIdsRef.current?.add(created.data.job.id);
       setDirectFile(null);
       setDirectOpen(false);
       setMessage(`Đã đưa "${directFile.name}" vào hàng in trên máy chủ.`);
@@ -1239,10 +1361,11 @@ export function Printer({
                     type="button"
                     className={`button button-small auto-mode-btn${notifyOnConnect ? " is-on" : ""}`}
                     aria-pressed={notifyOnConnect}
+                    title="Hiện thông báo góc màn hình Windows khi máy con kết nối hoặc gửi tài liệu"
                     onClick={() => void toggleConnectNotify()}
                   >
                     <span className="connection-dot" aria-hidden="true" />
-                    {notifyOnConnect ? "Thông báo vào: BẬT" : "Thông báo vào: TẮT"}
+                    {notifyOnConnect ? "Thông báo: BẬT" : "Thông báo: TẮT"}
                   </button>
                   <span className="ctrlp-summary-tag">{connectedSenders > 0 ? "Đang trực tuyến" : "Trống"}</span>
                 </div>
@@ -1369,6 +1492,26 @@ export function Printer({
         </div>
       )}
       {previewJob && <JobPreviewModal job={previewJob} role="printer" onClose={() => setPreviewJob(null)} />}
+      {toasts.length > 0 && (
+        <div className="floating-toast-stack" aria-live="polite" aria-label="Thông báo mới">
+          {toasts.map((toast) => (
+            <div key={toast.id} className={`floating-toast is-${toast.tone}`} role="status">
+              <div className="floating-toast-body">
+                <strong>{toast.title}</strong>
+                <p>{toast.text}</p>
+              </div>
+              <button
+                type="button"
+                className="floating-toast-close"
+                aria-label="Đóng thông báo"
+                onClick={() => dismissToast(toast.id)}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </main>
   );
 }

@@ -82,6 +82,30 @@ export function senderConnectNotice(joined: ConnectedSenderInfo[]): OutcomeNotic
   };
 }
 
+export function jobQueuedNotice(
+  jobs: Array<Pick<Job, "id" | "fileName" | "copies" | "paperSize" | "printSettings">>,
+): OutcomeNotice | null {
+  if (jobs.length === 0) return null;
+  if (jobs.length === 1) {
+    const job = jobs[0];
+    const printer = job.printSettings?.printerName ? ` · ${job.printSettings.printerName}` : "";
+    return {
+      tone: "success",
+      title: "Có tài liệu mới cần in",
+      text: `"${job.fileName}" (${job.copies} bản · ${job.paperSize}${printer}).`,
+      tag: `etp-job-${job.id}-queued`,
+    };
+  }
+  const preview = jobs.slice(0, 3).map((item) => item.fileName).join(", ");
+  const suffix = jobs.length > 3 ? ` và ${jobs.length - 3} tệp khác` : "";
+  return {
+    tone: "success",
+    title: "Có tài liệu mới cần in",
+    text: `${jobs.length} tài liệu mới: ${preview}${suffix}.`,
+    tag: "etp-jobs-queued",
+  };
+}
+
 export function sendDesktopNotification(notice: Pick<OutcomeNotice, "title" | "text" | "tag">, force = false): boolean {
   if (!supportsBrowserNotifications() || Notification.permission !== "granted") return false;
   if (!force && typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus()) {
