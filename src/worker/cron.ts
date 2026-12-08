@@ -37,9 +37,15 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
   ).bind(now, CLEANUP_BATCH_SIZE).all<JobRow>();
   for (const job of expiredRows.results) {
     try {
-      await purgeExpiredJob(env, job, now);
-      summary.expiredJobs += 1;
-      if (job.file_deleted_at === null) summary.deletedFiles += 1;
+      const outcome = await purgeExpiredJob(env, job, now);
+      if (outcome === "deleted") {
+        summary.expiredJobs += 1;
+        summary.deletedFiles += 1;
+      } else if (outcome === "already_deleted") {
+        summary.expiredJobs += 1;
+      } else {
+        summary.fileDeleteFailures += 1;
+      }
     } catch {
       summary.fileDeleteFailures += 1;
     }
@@ -91,9 +97,14 @@ export async function runCleanup(env: Env, now = Math.floor(Date.now() / 1000)):
   for (const job of filesToDelete.results) {
     try {
       await getFileStorage(env).delete(job.file_key);
-      await env.DB.prepare(
-        "UPDATE print_jobs SET file_deleted_at = COALESCE(file_deleted_at, ?) WHERE id = ?",
-      ).bind(now, job.id).run();
+      if (job.expires_at <= now || job.status === "EXPIRED") {
+        await env.DB.prepare("DELETE FROM print_jobs WHERE id = ?").bind(job.id).run();
+        summary.expiredJobs += 1;
+      } else {
+        await env.DB.prepare(
+          "UPDATE print_jobs SET file_deleted_at = COALESCE(file_deleted_at, ?) WHERE id = ?",
+        ).bind(now, job.id).run();
+      }
       summary.deletedFiles += 1;
     } catch {
       summary.fileDeleteFailures += 1;

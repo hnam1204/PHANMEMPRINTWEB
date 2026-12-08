@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { applyD1Migrations, createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { testMigrations } from "../../.tmp/test-migrations";
 import { resetAccessCertificateCacheForTests } from "./access";
+import { handleApi } from "./api";
 import type { PrintHub } from "./hub";
 
 const worker = exports.default as {
@@ -883,5 +884,23 @@ describe("API trust boundaries", () => {
     const disp = download.headers.get("Content-Disposition") ?? "";
     expect(disp).toContain("attachment; filename*=UTF-8''");
     expect(decodeURIComponent(disp.split("filename*=UTF-8''")[1])).toBe(originalName);
+  });
+
+  it("reports readiness on /api/ready and returns 503 when storage config is missing", async () => {
+    const healthRes = await callApi("/api/health");
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as { data: { status: string } };
+    expect(healthBody.data).toEqual({ status: "ok" });
+
+    const readyRes = await callApi("/api/ready");
+    expect(readyRes.status).toBe(200);
+    const readyBody = (await readyRes.json()) as { data: { status: string; db: string; storage: string } };
+    expect(readyBody.data).toEqual({ status: "ready", db: "ok", storage: "ok" });
+
+    const brokenRes = await handleApi(new Request("https://127.0.0.1/api/ready"), {
+      ...env,
+      NEON_STORAGE_BUCKET: "",
+    });
+    expect(brokenRes.status).toBe(503);
   });
 });

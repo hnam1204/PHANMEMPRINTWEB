@@ -408,13 +408,26 @@ export async function createJob(
   return jsonResponse({ job: publicJob(job) }, 201);
 }
 
+export type PurgeJobOutcome = "deleted" | "already_deleted" | "deferred";
+
 export async function purgeExpiredJob(
   env: Env,
   job: JobRow,
   now = Math.floor(Date.now() / 1000),
   ctx?: ExecutionContext,
-): Promise<void> {
-  await deleteJobFile(env, job, now).catch(() => undefined);
+): Promise<PurgeJobOutcome> {
+  const wasDeleted = job.file_deleted_at !== null;
+  if (!wasDeleted) {
+    try {
+      await deleteJobFile(env, job, now);
+    } catch {
+      console.error(JSON.stringify({ level: "error", code: "JOB_FILE_DELETE_DEFERRED", jobId: job.id }));
+      await env.DB.prepare(
+        "UPDATE print_jobs SET status = 'EXPIRED', lease_expires_at = NULL WHERE id = ? AND status <> 'EXPIRED'",
+      ).bind(job.id).run().catch(() => undefined);
+      return "deferred";
+    }
+  }
   await env.DB.prepare("DELETE FROM print_jobs WHERE id = ?").bind(job.id).run();
   notifyHub(env, job.host_id, {
     target: "printer",
@@ -425,6 +438,7 @@ export async function purgeExpiredJob(
     deviceId: job.sender_session_id,
     event: { type: "job:purged", jobId: job.id },
   }, ctx);
+  return wasDeleted ? "already_deleted" : "deleted";
 }
 
 export async function listSenderJobs(

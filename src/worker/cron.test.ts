@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { applyD1Migrations } from "cloudflare:test";
 import { testMigrations } from "../../.tmp/test-migrations";
@@ -140,5 +140,35 @@ describe("scheduled TTL and lease cleanup", () => {
     const summary = await runCleanup(env, 2);
     expect(summary.uncertainPrints).toBe(1);
     expect((await row(id)).status).toBe("UNCERTAIN");
+  });
+
+  it("retains job row as EXPIRED and retries when object deletion fails", async () => {
+    const sender = await createSender();
+    const printer = await createPrinter();
+    const id = await enqueue(sender, printer.code);
+    const existing = await row(id);
+    await env.DB.prepare("UPDATE print_jobs SET expires_at = ? WHERE id = ?").bind(1, id).run();
+
+    const spy = vi.spyOn(testFileStorage, "delete").mockRejectedValue(new Error("Simulated storage failure"));
+    try {
+      const first = await runCleanup(env, 2);
+      expect(first.expiredJobs).toBe(0);
+      expect(first.fileDeleteFailures).toBeGreaterThanOrEqual(1);
+      expect(first.deletedFiles).toBe(0);
+
+      const retained = await row(id);
+      expect(retained.status).toBe("EXPIRED");
+      expect(retained.file_deleted_at).toBeNull();
+      expect(testFileStorage.has(existing.file_key)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const retry = await runCleanup(env, 3);
+    expect(retry.fileDeleteFailures).toBe(0);
+    expect(retry.expiredJobs).toBe(1);
+    expect(retry.deletedFiles).toBeGreaterThanOrEqual(1);
+    expect(await env.DB.prepare("SELECT id FROM print_jobs WHERE id = ?").bind(id).first()).toBeNull();
+    expect(testFileStorage.has(existing.file_key)).toBe(false);
   });
 });

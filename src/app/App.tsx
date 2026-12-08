@@ -46,7 +46,23 @@ function takeScannedPrinters(): void {
     // Ignore malformed printers query.
   }
 }
+function takeBridgeToken(): void {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("bridgeToken")?.trim() ?? "";
+    if (!params.has("bridgeToken")) return;
+    params.delete("bridgeToken");
+    const query = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+    if (token) {
+      sessionStorage.setItem("etp:bridge_token", token);
+    }
+  } catch {
+    // Ignore bridge token query error.
+  }
+}
 takeScannedPrinters();
+takeBridgeToken();
 
 function savedRole(): UserRole | null {
   try {

@@ -18,6 +18,7 @@ import {
 } from "./printer";
 import { cancelSenderJob, createJob, getSenderJob, getSenderJobFile, listSenderJobs } from "./jobs";
 import { authenticateDevice, getCurrentDevice, initializeDevice, updateCurrentDeviceLabel } from "./devices";
+import { getFileStorage } from "./file-storage";
 import { handlePairingApi } from "./pairing";
 import type { Env, PrinterHostRow } from "./types";
 
@@ -98,7 +99,16 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
     });
     return stub.fetch(new Request(`https://hub.internal/?${hubParams.toString()}`, { headers: request.headers, method: "GET" }));
   }
-  if (url.pathname === "/api/health" && request.method === "GET") {
+  if ((url.pathname === "/api/health" || url.pathname === "/api/ready") && request.method === "GET") {
+    if (url.pathname === "/api/ready" || url.searchParams.get("ready") === "1") {
+      try {
+        await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+        getFileStorage(env);
+        return jsonResponse({ status: "ready", db: "ok", storage: "ok" });
+      } catch {
+        return errorResponse("SERVICE_UNAVAILABLE", "Cơ sở dữ liệu hoặc kho lưu trữ chưa sẵn sàng.", 503);
+      }
+    }
     return jsonResponse({ status: "ok" });
   }
   if (url.pathname === "/api/printer/register" && request.method === "POST") {

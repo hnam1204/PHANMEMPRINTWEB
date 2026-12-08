@@ -13,6 +13,14 @@ import { apiRequest, errorMessage, fileToBase64, formatPrintSummary, formatTime,
 
 const LOCAL_BRIDGE_URL = "http://127.0.0.1:47123";
 
+function getBridgeToken(): string {
+  try {
+    return sessionStorage.getItem("etp:bridge_token") ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function readStoredPrinters(): HostPrinterOption[] {
   try {
     const raw = localStorage.getItem("etp:host_printers");
@@ -25,9 +33,12 @@ function readStoredPrinters(): HostPrinterOption[] {
 }
 
 async function fetchLocalBridgePrinters(): Promise<HostPrinterOption[] | null> {
+  const token = getBridgeToken();
+  if (!token) return null;
   try {
     const res = await fetch(`${LOCAL_BRIDGE_URL}/printers`, {
       cache: "no-store",
+      headers: { "X-Bridge-Token": token },
       signal: AbortSignal.timeout(1200),
     });
     if (!res.ok) return null;
@@ -39,17 +50,37 @@ async function fetchLocalBridgePrinters(): Promise<HostPrinterOption[] | null> {
 }
 
 async function selectLocalBridgePrinter(name: string): Promise<boolean> {
+  const token = getBridgeToken();
+  if (!token) return false;
   try {
     const res = await fetch(`${LOCAL_BRIDGE_URL}/select-printer`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Bridge-Token": token,
+      },
       body: JSON.stringify({ name }),
       signal: AbortSignal.timeout(700),
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const body = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+    return body?.ok === true;
   } catch {
     return false;
   }
+}
+
+function hasCustomDriverOptions(job: Job): boolean {
+  const s = job.printSettings;
+  if (job.copies > 1 || job.orientation !== "PORTRAIT") return true;
+  if (!s) return false;
+  return (
+    s.paperSize !== "A4"
+    || s.pageRange !== "all"
+    || s.pagesPerSheet > 1
+    || s.duplex !== "one-sided"
+    || s.scaleMode !== "default"
+  );
 }
 
 function encodePowerShellBase64(script: string): string {
@@ -125,7 +156,7 @@ export function Printer({
   const [currentJob, setCurrentJob] = useState<Job | null>(null);
   const [documentLoaded, setDocumentLoaded] = useState(false);
   const [autoPrint, setAutoPrint] = useState(() => readBoolPref("etp:auto_print", true));
-  const [autoAdvance, setAutoAdvance] = useState(() => readBoolPref("etp:auto_advance", isStandaloneMode()));
+  const [autoAdvance, setAutoAdvance] = useState(() => isStandaloneMode() && readBoolPref("etp:auto_advance", true));
   const [notifyOnConnect, setNotifyOnConnect] = useState(() => readBoolPref("etp:host_notify", true));
   const [printers, setPrinters] = useState<HostPrinterOption[]>(readStoredPrinters);
   const [printerDraft, setPrinterDraft] = useState("");
@@ -438,16 +469,16 @@ export function Printer({
     return () => { window.clearInterval(poller); window.clearInterval(heartbeat); };
   }, [ready, wsConnected, syncQueue, onRefreshDevice]);
 
-  const completeAfterPrint = useCallback(async (job: Job) => {
+  const markUncertainAfterPrint = useCallback(async (job: Job) => {
     try {
       await apiRequest(`/api/printer/jobs/${job.id}/status`, {
         method: "POST",
-        body: JSON.stringify({ status: "COMPLETED" }),
+        body: JSON.stringify({ status: "UNCERTAIN" }),
       });
       printingJobRef.current = null;
       setCurrentJob(null);
       setDocumentLoaded(false);
-      setMessage(`Đã tự động đẩy lệnh "${job.fileName}" sang máy in.`);
+      setMessage(`Đã đẩy lệnh "${job.fileName}" xuống máy in — chờ bạn kiểm tra bản giấy và xác nhận hoàn thành.`);
       await syncQueue();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -459,6 +490,22 @@ export function Printer({
     setPending(true);
     setError("");
     try {
+      const requestedPrinter = currentJob.printSettings?.printerName;
+      if (requestedPrinter && printersRef.current.length > 0) {
+        if (!bridgeActiveRef.current) {
+          if (standalone) {
+            setError(`Khách chọn "${requestedPrinter}" nhưng chưa kết nối được cầu nối Windows. Hãy kiểm tra máy in rồi bấm Mở hộp thoại in.`);
+            return;
+          }
+        } else {
+          const switched = await selectLocalBridgePrinter(requestedPrinter);
+          if (!switched) {
+            setError(`Không thể tự chuyển máy in Windows sang "${requestedPrinter}". Vui lòng kiểm tra máy in rồi thử in lại.`);
+            return;
+          }
+        }
+      }
+
       let printingJob = currentJob;
       if (currentJob.status === "CLAIMED") {
         await apiRequest(`/api/printer/jobs/${currentJob.id}/status`, { method: "POST", body: JSON.stringify({ status: "PRINTING" }) });
@@ -468,7 +515,7 @@ export function Printer({
       printingJobRef.current = printingJob;
 
       const frameWin = frameRef.current.contentWindow;
-      if (autoAdvance) {
+      if (autoAdvance && standalone) {
         let handled = false;
         let focusTimer: number | null = null;
         let kioskFallbackTimer: number | null = null;
@@ -481,7 +528,7 @@ export function Printer({
           window.removeEventListener("afterprint", finish);
           window.removeEventListener("focus", onWindowFocus);
           if (printingJobRef.current?.id === printingJob.id) {
-            void completeAfterPrint(printingJob);
+            void markUncertainAfterPrint(printingJob);
           }
         };
         const onWindowFocus = () => {
@@ -493,13 +540,7 @@ export function Printer({
         focusTimer = window.setTimeout(() => {
           if (!handled) window.addEventListener("focus", onWindowFocus);
         }, 500);
-        if (standalone) {
-          kioskFallbackTimer = window.setTimeout(finish, 2500);
-        }
-      }
-
-      if (currentJob.printSettings?.printerName && bridgeActiveRef.current) {
-        await selectLocalBridgePrinter(currentJob.printSettings.printerName);
+        kioskFallbackTimer = window.setTimeout(finish, 2500);
       }
 
       frameWin.focus();
@@ -509,12 +550,17 @@ export function Printer({
     } finally {
       setPending(false);
     }
-  }, [currentJob, documentLoaded, autoAdvance, standalone, completeAfterPrint]);
+  }, [currentJob, documentLoaded, autoAdvance, standalone, markUncertainAfterPrint]);
 
   useEffect(() => {
     if (!autoPrint || pending || !currentJob || currentJob.status !== "CLAIMED" || !documentLoaded) return;
     if (!isBrowserPrintable(currentJob.contentType)) return;
     if (autoPrintedJobId.current === currentJob.id) return;
+    if (hasCustomDriverOptions(currentJob)) {
+      autoPrintedJobId.current = currentJob.id;
+      setMessage(`Lệnh "${currentJob.fileName}" có tùy chỉnh in riêng (${formatPrintSummary(currentJob)}). Vui lòng chỉnh đúng trong hộp thoại In rồi bấm Mở hộp thoại in.`);
+      return;
+    }
     const jobId = currentJob.id;
     const timer = window.setTimeout(() => {
       autoPrintedJobId.current = jobId;
@@ -657,11 +703,14 @@ export function Printer({
   }
 
   function downloadKioskLauncher() {
-    const baseUrl = `${window.location.origin}/in?kiosk=1`;
+    const allowedOrigin = window.location.origin;
+    const baseUrl = `${allowedOrigin}/in?kiosk=1`;
     const psInit = [
       "$prefBase = Join-Path $env:LocalAppData 'NHN-Print-Kiosk'",
       "$prefDir = Join-Path $prefBase 'Default'",
       "New-Item -ItemType Directory -Force -Path $prefDir | Out-Null",
+      "$token = [Guid]::NewGuid().ToString('N')",
+      "[System.IO.File]::WriteAllText((Join-Path $prefBase 'bridge.token'), $token, [System.Text.Encoding]::ASCII)",
       "$raw = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit|Send To OneNote' })",
       "$list = @($raw | ForEach-Object { @{ name = [string]$_.Name; isDefault = [bool]$_.Default; status = if ($_.WorkOffline) { 'Ngoại tuyến' } else { 'Sẵn sàng' } } })",
       "$json = (@{ printers = $list } | ConvertTo-Json -Compress -Depth 4)",
@@ -682,14 +731,18 @@ export function Printer({
       "} else { Write-Host 'Chua tim thay may in vat ly tren Windows.' }",
     ].join("\r\n");
     const psBridge = [
+      `$allowedOrigin = '${allowedOrigin.replace(/'/g, "''")}'`,
+      "$bridgeToken = [string]$env:ETP_BRIDGE_TOKEN",
+      "if (-not $bridgeToken) { exit 0 }",
       "$listener = [System.Net.HttpListener]::new()",
       "$listener.Prefixes.Add('http://127.0.0.1:47123/')",
       "try { $listener.Start() } catch { exit 0 }",
       "function Add-Cors($res) {",
-      "  $res.Headers['Access-Control-Allow-Origin'] = '*'",
+      "  $res.Headers['Access-Control-Allow-Origin'] = $allowedOrigin",
+      "  $res.Headers['Vary'] = 'Origin'",
       "  $res.Headers['Access-Control-Allow-Private-Network'] = 'true'",
       "  $res.Headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'",
-      "  $res.Headers['Access-Control-Allow-Headers'] = 'Content-Type, Access-Control-Request-Private-Network'",
+      "  $res.Headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Bridge-Token, Access-Control-Request-Private-Network'",
       "}",
       "function Send-Json($res, $code, $obj) {",
       "  Add-Cors $res",
@@ -700,12 +753,17 @@ export function Printer({
       "  $res.OutputStream.Write($bytes, 0, $bytes.Length)",
       "  $res.Close()",
       "}",
-      "while ($listener.IsListening) {",
+      "$idleDeadline = [DateTime]::UtcNow.AddHours(12)",
+      "while ($listener.IsListening -and [DateTime]::UtcNow -lt $idleDeadline) {",
       "  $ctx = $listener.GetContext()",
       "  $req = $ctx.Request",
       "  $res = $ctx.Response",
       "  try {",
+      "    $origin = [string]$req.Headers['Origin']",
+      "    if ($origin -ne $allowedOrigin) { $res.StatusCode = 403; $res.ContentLength64 = 0; $res.Close(); continue }",
       "    if ($req.HttpMethod -eq 'OPTIONS') { Add-Cors $res; $res.StatusCode = 200; $res.ContentLength64 = 0; $res.Close(); continue }",
+      "    $idleDeadline = [DateTime]::UtcNow.AddHours(12)",
+      "    if ([string]$req.Headers['X-Bridge-Token'] -ne $bridgeToken) { Send-Json $res 401 @{ error = 'unauthorized' }; continue }",
       "    if ($req.Url.AbsolutePath -eq '/printers') {",
       "      $raw = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS|OneNote|Fax|Adobe PDF|Foxit|Send To OneNote' })",
       "      $list = @($raw | ForEach-Object { @{ name = [string]$_.Name; isDefault = [bool]$_.Default; status = if ($_.WorkOffline) { 'Ngoại tuyến' } else { 'Sẵn sàng' } } })",
@@ -722,7 +780,7 @@ export function Printer({
       "        $match = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $name } | Select-Object -First 1",
       "        if ($match) { try { (New-Object -ComObject WScript.Network).SetDefaultPrinter($match.Name); $ok = $true } catch {} }",
       "      }",
-      "      Send-Json $res 200 @{ ok = $ok }",
+      "      if ($ok) { Send-Json $res 200 @{ ok = $true } } else { Send-Json $res 422 @{ ok = $false; error = 'printer_not_found' } }",
       "      continue",
       "    }",
       "    Send-Json $res 404 @{ error = 'not_found' }",
@@ -736,11 +794,16 @@ export function Printer({
       "setlocal",
       'set "PC_NAME=%COMPUTERNAME%"',
       'set "PROFILE_DIR=%LocalAppData%\\NHN-Print-Kiosk"',
-      `start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ${encodedBridge}`,
       `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedInit}`,
       'set "PRINTERS_B64="',
       'if exist "%PROFILE_DIR%\\printers.b64" set /p PRINTERS_B64=<"%PROFILE_DIR%\\printers.b64"',
-      `set "TARGET_URL=${baseUrl}&pc=%PC_NAME: =+%&printers=%PRINTERS_B64%"`,
+      'set "ETP_BRIDGE_TOKEN="',
+      'if exist "%PROFILE_DIR%\\bridge.token" (',
+      '  set /p ETP_BRIDGE_TOKEN=<"%PROFILE_DIR%\\bridge.token"',
+      '  del /f /q "%PROFILE_DIR%\\bridge.token" >nul 2>&1',
+      ")",
+      `start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ${encodedBridge}`,
+      `set "TARGET_URL=${baseUrl}&pc=%PC_NAME: =+%&printers=%PRINTERS_B64%&bridgeToken=%ETP_BRIDGE_TOKEN%"`,
       'if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
       '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --no-first-run --no-default-browser-check "--user-data-dir=%PROFILE_DIR%" "--app=%TARGET_URL%"',
       "  exit /b",
@@ -774,7 +837,7 @@ export function Printer({
     link.click();
     link.remove();
     URL.revokeObjectURL(objectUrl);
-    setMessage("Đã tải epson-auto-print.bat bản mới. Đóng cửa sổ cũ và mở lại bằng file này để tự quét máy in Windows.");
+    setMessage("Đã tải epson-auto-print.bat bản bảo mật mới (chỉ cho phép website này kết nối cầu nối máy in).");
   }
 
   async function activate(force = false) {
@@ -1090,10 +1153,12 @@ export function Printer({
             <div className="panel-heading">
               <div><p className="eyebrow">ĐANG IN</p><h2 id="current-print-heading">{currentJob?.fileName ?? "Không có lệnh đang in"}</h2></div>
               <div className="printer-heading-right">
-                <label className="auto-print-toggle">
-                  <input type="checkbox" checked={autoAdvance} onChange={(e) => toggleAutoAdvance(e.currentTarget.checked)} />
-                  <span>Tự qua lệnh tiếp sau khi in</span>
-                </label>
+                {standalone && (
+                  <label className="auto-print-toggle">
+                    <input type="checkbox" checked={autoAdvance} onChange={(e) => toggleAutoAdvance(e.currentTarget.checked)} />
+                    <span>Tự chuyển sang chờ xác nhận giấy</span>
+                  </label>
+                )}
                 {currentJob && <StatusBadge status={currentJob.status} />}
               </div>
             </div>
@@ -1149,8 +1214,8 @@ export function Printer({
                       {!printable
                         ? "Sau khi tải tệp về và in xong trên máy tính, bấm Xác nhận đã in xong để xóa tệp và chuyển lệnh kế tiếp."
                         : standalone
-                          ? "Chế độ App/Kiosk: tự in thẳng qua máy in mặc định Windows và chuyển lệnh tiếp theo."
-                          : "Tab thường luôn hiện hộp thoại xác nhận In của trình duyệt. Để tự động in 100% không cần bấm tay, đặt máy in làm mặc định trên Windows và mở bằng file epson-auto-print.bat."}
+                          ? "Chế độ App/Kiosk chỉ tự đẩy tài liệu xuống máy in rồi chuyển sang 'Chưa xác nhận' — tệp chỉ bị xóa sau khi bạn kiểm tra bản giấy và bấm Xác nhận đã in xong."
+                          : "Tab thường luôn hiện hộp thoại xác nhận In của trình duyệt. Kiểm tra bản giấy thực tế rồi mới bấm Xác nhận đã in xong."}
                     </p>
                   </>
                 );

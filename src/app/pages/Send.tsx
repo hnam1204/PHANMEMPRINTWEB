@@ -627,7 +627,7 @@ export function Send({
               Hủy tệp
             </button>
           </div>
-          <p className="form-footnote">Tự động xóa sạch khỏi hệ thống sau 5 phút.</p>
+          <p className="form-footnote">Tự động xóa sạch sau 5 phút. Các thông số in nâng cao được gửi kèm để máy chủ kiểm tra trước khi in.</p>
         </form>
       </div>
 

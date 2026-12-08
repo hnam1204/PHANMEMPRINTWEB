@@ -412,18 +412,35 @@ export class PrintHub extends DurableObject<Env> {
 
     if (due.length > 0) {
       const { db, pgDb } = await this.openAlarmDatabase();
+      const completedKeys: string[] = [];
       try {
         const storage = (() => {
           try { return getFileStorage(this.env); } catch { return null; }
         })();
 
-        for (const [, task] of due) {
+        for (const [key, task] of due) {
+          let storageCleaned = true;
           if (storage) {
-            await storage.delete(task.fileKey).catch(() => undefined);
+            try {
+              await storage.delete(task.fileKey);
+            } catch {
+              storageCleaned = false;
+            }
+          }
+          if (!storageCleaned) {
+            console.error(JSON.stringify({ level: "error", code: "HUB_PURGE_DEFERRED", jobId: task.jobId }));
+            if (db) {
+              await db.prepare(
+                "UPDATE print_jobs SET status = 'EXPIRED', lease_expires_at = NULL WHERE id = ? AND status <> 'EXPIRED'",
+              ).bind(task.jobId).run().catch(() => undefined);
+            }
+            await this.ctx.storage.put<PurgeTask>(key, { ...task, expiresAt: now + 60 });
+            continue;
           }
           if (db) {
             await db.prepare("DELETE FROM print_jobs WHERE id = ?").bind(task.jobId).run().catch(() => undefined);
           }
+          completedKeys.push(key);
           const event: HubEvent = { type: "job:purged", jobId: task.jobId };
           this.broadcast("printer", undefined, event);
           this.broadcast("device", task.senderSessionId, event);
@@ -432,7 +449,9 @@ export class PrintHub extends DurableObject<Env> {
         if (pgDb) await pgDb.close().catch(() => undefined);
       }
 
-      await this.ctx.storage.delete(due.map(([key]) => key));
+      if (completedKeys.length > 0) {
+        await this.ctx.storage.delete(completedKeys);
+      }
     }
 
     await this.processIdleRotation(now);

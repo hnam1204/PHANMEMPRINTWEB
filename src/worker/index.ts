@@ -27,7 +27,9 @@ export default {
         ? env.DATABASE_URL ?? env.HYPERDRIVE?.connectionString
         : env.HYPERDRIVE?.connectionString;
       if (!connectionString) return errorResponse("CONFIGURATION_ERROR", "Thiếu cấu hình kết nối cơ sở dữ liệu.", 503);
-      if (url.pathname === "/api/health" && request.method === "GET") return handleApi(request, env);
+      if (url.pathname === "/api/health" && request.method === "GET" && url.searchParams.get("ready") !== "1") {
+        return handleApi(request, env);
+      }
       let adminAuth: string | undefined;
       if (url.pathname.startsWith("/api/admin/")) {
         const admin = await requireAdmin(request, env);

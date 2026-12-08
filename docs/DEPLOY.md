@@ -22,11 +22,11 @@ Lệnh Neon in credential đúng một lần; lưu `token_id` vào `AWS_ACCESS_K
 
 Cơ chế mã quản trị/PIN tĩnh cũ không còn được dùng. Sau chuyển đổi thành công, chủ môi trường xóa secret mã quản trị cũ khỏi bindings; không cần cung cấp giá trị cũ cho agent.
 
-Worker từ chối requests với 503 nếu PAIR_CODE_SECRET thiếu hoặc dưới 32 ký tự và scheduled từ chối chạy trong trường hợp này. Kiểm tra /api/health trước nhận lưu lượng.
+Worker từ chối requests với 503 nếu PAIR_CODE_SECRET thiếu hoặc dưới 32 ký tự và scheduled từ chối chạy trong trường hợp này. Kiểm tra `/api/health` (liveness) và `/api/ready` hoặc `/api/health?ready=1` (kiểm tra Postgres + cấu hình kho lưu trữ) trước nhận lưu lượng.
 
 ## File tạm trong Neon Object Storage
 
-`print-files` phải là private bucket trong đúng Neon branch; credential của Worker chỉ cần scopes `storage:read` và `storage:write`. `.dev.vars` cần endpoint, region, bucket và access-key credentials của riêng branch development; không trỏ môi trường local vào bucket production. Không commit hay in giá trị credentials ra log. Tệp được upload giới hạn 20 MiB, API chặn đọc ngay khi TTL 20 phút kết thúc, và cron mỗi phút xóa tối đa 50 object hết hạn/orphan; object keys có thứ tự theo TTL để cron tiếp tục quét tồn đọng. Neon Free hiện gồm 5 GB Object Storage/project; phần vượt mức có giá $0.023/GB-month. Neon không thực thi S3 lifecycle expiration; tài liệu mô tả DeleteObject là soft-delete trên branch, nên ứng dụng gửi lệnh xóa và chặn truy cập đúng TTL, còn thời điểm purge vật lý do Neon quản lý.
+`print-files` phải là private bucket trong đúng Neon branch; credential của Worker chỉ cần scopes `storage:read` và `storage:write`. `.dev.vars` cần endpoint, region, bucket và access-key credentials của riêng branch development; không trỏ môi trường local vào bucket production. Không commit hay in giá trị credentials ra log. Tệp được upload giới hạn 20 MiB, API chặn đọc ngay khi TTL `5 phút` kết thúc, và cron mỗi phút xóa tối đa 50 object hết hạn/orphan; object keys có thứ tự theo TTL để cron tiếp tục quét tồn đọng. Neon Free hiện gồm 5 GB Object Storage/project; phần vượt mức có giá $0.023/GB-month. Neon không thực thi S3 lifecycle expiration; tài liệu mô tả DeleteObject là soft-delete trên branch, nên ứng dụng gửi lệnh xóa và chặn truy cập đúng TTL, còn thời điểm purge vật lý do Neon quản lý.
 
 ## Cloudflare Access
 
